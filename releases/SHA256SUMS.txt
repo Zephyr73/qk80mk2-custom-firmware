@@ -1,4 +1,0 @@
-# QK80 MK2 Live Display Custom Firmware — v1.1.1-live.1.1.0
-# Source base : QK80 MK2 PLC v1.1.1 (2025-03-21, bin SHA-256: bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603)
-# Custom patch: live.1.1.0
-f98e745e5919f34f3f02ab45414376a99d8de791988a24cb2e75292e79a60abb  qk80mk2_plc_v1.1.1-live.1.1.0.uf2

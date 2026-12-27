@@ -1,12 +1,12 @@
-# Vendor & generated firmware binaries (only versioned release UF2 images are tracked)
+# Vendor, build & local release firmware binaries (published via GitHub Releases CI/CD only)
 *.uf2
-!releases/qk80mk2_plc_v*.uf2
 *.bin
 *.elf
 *.hex
 *.map
 firmware/
 build/
+releases/
 
 # Python artifacts
 .venv/

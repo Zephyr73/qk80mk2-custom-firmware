@@ -1,0 +1,123 @@
+name: Release Firmware
+
+on:
+  push:
+    tags:
+      - "v*-live.*"
+  workflow_dispatch:
+    inputs:
+      run_soak:
+        description: "Run the full 30-minute virtual-time soak test (all 21 Gate 1-3 tests)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build, verify Gate 1-3 & publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read & validate version metadata
+        id: ver
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          from pathlib import Path
+
+          info = json.loads(Path("VERSION.json").read_text(encoding="utf-8"))
+          full = info["full_version"]
+          uf2 = info["release_uf2"]
+          stock_ver = info["stock_firmware"]["version"]
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+
+          if ref_type == "tag" and ref_name != full:
+              raise SystemExit(
+                  f"Tag mismatch: pushed tag {ref_name!r} does not match VERSION.json full_version {full!r}."
+              )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"full_version={full}\n")
+              fh.write(f"release_uf2={uf2}\n")
+              fh.write(f"stock_version={stock_ver}\n")
+          EOF
+
+      - name: Verify stock PLC v1.1.1 secret is configured
+        env:
+          STOCK_URL: ${{ secrets.STOCK_PLC_V111_URL }}
+        run: |
+          if [ -z "$STOCK_URL" ]; then
+            echo "::error::Missing repository secret STOCK_PLC_V111_URL. Add it under Settings -> Secrets and variables -> Actions pointing to the official QK80 MK2 PLC v1.1.1 binary/UF2."
+            exit 1
+          fi
+
+      - name: Install Arm GNU Embedded Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies
+        run: |
+          uv python install 3.12
+          uv sync --extra all
+
+      - name: Download stock QK80 MK2 PLC v1.1.1
+        env:
+          STOCK_URL: ${{ secrets.STOCK_PLC_V111_URL }}
+          STOCK_AUTH: ${{ secrets.STOCK_PLC_AUTH_HEADER }}
+        run: |
+          mkdir -p firmware
+          if [ -n "$STOCK_AUTH" ]; then
+            curl -fsSL -H "$STOCK_AUTH" "$STOCK_URL" -o firmware/qk80mk2_plc_v1.1.1.bin
+          else
+            curl -fsSL "$STOCK_URL" -o firmware/qk80mk2_plc_v1.1.1.bin
+          fi
+
+      - name: Build, audit & stage release UF2 + SHA256SUMS.txt
+        run: |
+          uv run python tools/build_uf2.py --release
+          uv run python tools/build_uf2.py --inspect "releases/${{ steps.ver.outputs.release_uf2 }}"
+
+      - name: Run full Gate 1-3 Unicorn emulator suite
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_SOAK: ${{ inputs.run_soak }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$RUN_SOAK" = "false" ]; then
+            echo "::notice::Skipping 30-min soak test per workflow_dispatch input."
+            uv run pytest -k "not soak_30min" -v
+          else
+            uv run pytest -v
+          fi
+
+      - name: Generate GitHub Release notes from CHANGELOG.md
+        run: |
+          {
+            uv run python tools/build_uf2.py --release-notes "${{ steps.ver.outputs.full_version }}"
+            echo ""
+            echo "---"
+            echo ""
+            echo "### Checksums (\`SHA256SUMS.txt\`)"
+            echo '```text'
+            cat releases/SHA256SUMS.txt
+            echo '```'
+          } > release_notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.full_version }}
+          name: "QK80 MK2 Live Firmware ${{ steps.ver.outputs.full_version }}"
+          body_path: release_notes.md
+          files: |
+            releases/${{ steps.ver.outputs.release_uf2 }}
+            releases/SHA256SUMS.txt

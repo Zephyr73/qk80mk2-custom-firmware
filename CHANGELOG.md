@@ -25,14 +25,14 @@ Example: **`v1.1.1-live.1.1.0`**
 - Embedded self-identifying string inside `live_ext` `.rodata`: `QK80MK2_LIVE_FW=v<stock>-live.<major>.<minor>.<patch>`.
 - Inspect any `.uf2` or `.bin` image with:
   ```powershell
-  .venv\Scripts\python.exe tools/build_uf2.py --inspect releases/qk80mk2_plc_v1.1.1-live.1.1.0.uf2
+  .venv\Scripts\python.exe tools/build_uf2.py --inspect path\to\qk80mk2_plc_v1.1.1-live.1.1.0.uf2
   ```
 
 ---
 
 ## [v1.1.1-live.1.1.0] - 2026-12-27
 
-**Source Base:** QK80 MK2 PLC `v1.1.1` (`2025-03-21`, raw `.bin` SHA-256 `bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603`) · **Custom Patch:** `live.1.1.0` · **Release UF2:** `releases/qk80mk2_plc_v1.1.1-live.1.1.0.uf2`
+**Source Base:** QK80 MK2 PLC `v1.1.1` (`2025-03-21`, raw `.bin` SHA-256 `bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603`) · **Custom Patch:** `live.1.1.0` · **Release UF2:** `qk80mk2_plc_v1.1.1-live.1.1.0.uf2` (published on [GitHub Releases](https://github.com/Zephyr73/qk80mk2-custom-firmware/releases/tag/v1.1.1-live.1.1.0); or staged locally into gitignored `releases/` via `tools/build_uf2.py --release`)
 
 ### Added
 - **Menu canvas preservation (`g_live_canvas_valid`):** opening the keyboard Menu (`Fn + Enter`) while on `"Live"` (`theme_id = 5`) keeps `g_live_canvas` (`110 KB`) and `g_live_staging` (`112 KB`) intact in SRAM, restoring the full `320×172` streamed image in **0 ms** on exit without waiting for a PC resend.
@@ -49,7 +49,7 @@ Example: **`v1.1.1-live.1.1.0`**
 
 ### Changed
 - `live/canvas.py`: added `full_rect_threshold=0.35` (promotes large dirty rects to full frames), `invalidate()`, `keyframes` stat counter, and kept periodic keyframes off by default (`keyframe_interval_s=0.0`).
-- Release image filename is now versioned (`releases/qk80mk2_plc_v1.1.1-live.1.1.0.uf2`, replacing unversioned `releases/qk80mk2_plc_live.uf2`).
+- Release image filename is now versioned (`qk80mk2_plc_v1.1.1-live.1.1.0.uf2`, replacing unversioned `qk80mk2_plc_live.uf2`) and published exclusively via GitHub Releases CI/CD (`.github/workflows/release.yml`).
 
 ### Fixed
 - Fixed black-border / missing-album-art corruption after pressing `Fn + Enter` to open the keyboard Menu and returning to `"Live"`.

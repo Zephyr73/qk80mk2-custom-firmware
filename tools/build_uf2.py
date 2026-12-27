@@ -2,6 +2,9 @@
 
 Usage:
     python tools/build_uf2.py                 # Build & audit 5th "Live" theme UF2
+    python tools/build_uf2.py --compile-only  # Compile & sanity-check firmware_src/ without stock binary
+    python tools/build_uf2.py --release       # Build, audit, and stage local gitignored releases/ artifacts
+    python tools/build_uf2.py --release-notes # Extract release notes from CHANGELOG.md
     python tools/build_uf2.py --smoke-1byte   # Build & audit 1-byte Phase 4 smoke-test UF2
 """
 
@@ -27,6 +30,7 @@ if str(ROOT) not in sys.path:
 from emu.memory import load_plc_firmware_file, resolve_stock_plc_bytes  # noqa: E402
 
 VERSION_FILE = ROOT / "VERSION.json"
+CHANGELOG_FILE = ROOT / "CHANGELOG.md"
 FW_VERSION_TAG_PREFIX = b"QK80MK2_LIVE_FW="
 
 APP_FLASH_BASE = 0x08008000
@@ -42,6 +46,22 @@ UF2_PAYLOAD_SIZE = 256
 
 FW_SRC = ROOT / "firmware_src"
 BUILD_DIR = ROOT / "build"
+RELEASES_DIR = ROOT / "releases"
+
+REQUIRED_ELF_SYMS = [
+    "fault_to_bootloader",
+    "hook_early_boot_wdt",
+    "hook_superloop_tick",
+    "hook_uart_5x_trampoline",
+    "hook_themes_menu_finish",
+    "hook_theme_create_obj",
+    "hook_menu_set_theme",
+    "hook_app_create",
+    "g_live_fw_version",
+    "wxa_live_page_class",
+    "__custom_bss_start",
+    "__custom_bss_end",
+]
 
 # Explicit stock patch whitelist (exact address, expected stock bytes, description)
 EXPECTED_STOCK_BYTES: dict[int, tuple[bytes, str]] = {
@@ -276,6 +296,82 @@ def audit_diff(
     return diffs
 
 
+def compile_only_check(*, verbose: bool = True) -> Path:
+    """Compile firmware_src/ and validate symbols, size budget, and version tag without stock binary."""
+    tc = find_toolchain()
+    vinfo = load_version_info()
+    full_version = vinfo["full_version"]
+
+    payload, syms = compile_custom_payload(tc, full_version)
+    for s in REQUIRED_ELF_SYMS:
+        if s not in syms:
+            raise KeyError(f"Missing required symbol in ELF: {s}")
+
+    max_payload = HARD_MAX_IMAGE_SIZE - (CUSTOM_FLASH_BASE - APP_FLASH_BASE)
+    if len(payload) > max_payload:
+        raise AssertionError(
+            f"Custom payload size 0x{len(payload):X} exceeds max budget 0x{max_payload:X}!"
+        )
+
+    expected_tag = FW_VERSION_TAG_PREFIX + full_version.encode("ascii") + b"\x00"
+    if expected_tag not in payload:
+        raise AssertionError(f"Embedded version banner missing from payload: {expected_tag!r}")
+
+    bin_path = BUILD_DIR / "live_ext.bin"
+    if verbose:
+        bss_sz = syms["__custom_bss_end"] - syms["__custom_bss_start"]
+        print("=== QK80 MK2 Live Theme Compile-Only Check ===")
+        print(f"  Firmware version : {full_version}")
+        print(f"  Custom extension : {len(payload):,} B / max {max_payload:,} B @ 0x{CUSTOM_FLASH_BASE:08X}")
+        print(f"  Static .bss      : {bss_sz:,} B @ 0x{syms['__custom_bss_start']:08X}..0x{syms['__custom_bss_end']:08X}")
+        print(f"  Required symbols : {len(REQUIRED_ELF_SYMS)}/{len(REQUIRED_ELF_SYMS)} OK")
+        print(f"  Embedded version : {expected_tag[:-1].decode('ascii')} OK")
+        print(f"  Output           : {bin_path}")
+    return bin_path
+
+
+def extract_release_notes(version: str | None = None) -> str:
+    """Extract the CHANGELOG.md section body for the given (or current VERSION.json) version."""
+    vinfo = load_version_info()
+    target = version if version else vinfo["full_version"]
+    text = CHANGELOG_FILE.read_text(encoding="utf-8")
+    pattern = re.compile(rf"^## \[{re.escape(target)}\][^\n]*\n(.*?)(?=\n## \[|\Z)", re.MULTILINE | re.DOTALL)
+    m = pattern.search(text)
+    if not m:
+        raise ValueError(f"Release notes for [{target}] not found in {CHANGELOG_FILE.name}")
+    body = m.group(1).strip()
+    return re.sub(r"\n+---\s*$", "", body).rstrip()
+
+
+def stage_release(*, stock_path: Path | str | None = None, verbose: bool = True) -> tuple[Path, Path]:
+    """Build, audit, and stage versioned UF2 + SHA256SUMS.txt into local gitignored releases/."""
+    vinfo = load_version_info()
+    stock_meta = vinfo["stock_firmware"]
+    full_version = vinfo["full_version"]
+    release_name = vinfo["release_uf2"]
+
+    build_live_firmware(stock_path=stock_path, verbose=verbose)
+    src_uf2 = BUILD_DIR / release_name
+    RELEASES_DIR.mkdir(parents=True, exist_ok=True)
+    dst_uf2 = RELEASES_DIR / release_name
+    shutil.copy2(src_uf2, dst_uf2)
+    uf2_sha256 = hashlib.sha256(dst_uf2.read_bytes()).hexdigest()
+
+    sums_path = RELEASES_DIR / "SHA256SUMS.txt"
+    sums_text = (
+        f"# QK80 MK2 Live Display Custom Firmware — {full_version}\n"
+        f"# Source stock PLC: v{stock_meta['version']} ({stock_meta['release_date']}, "
+        f"raw .bin SHA-256: {stock_meta['bin_sha256']})\n"
+        f"{uf2_sha256}  {release_name}\n"
+    )
+    sums_path.write_text(sums_text, encoding="utf-8", newline="\n")
+
+    if verbose:
+        print(f"  Staged release   : {dst_uf2}")
+        print(f"  Checksums        : {sums_path}")
+    return dst_uf2, sums_path
+
+
 def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool = True) -> tuple[Path, Path]:
     tc = find_toolchain()
     vinfo = load_version_info()
@@ -293,20 +389,7 @@ def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool =
 
     payload, syms = compile_custom_payload(tc, full_version)
 
-    required_syms = [
-        "fault_to_bootloader",
-        "hook_early_boot_wdt",
-        "hook_superloop_tick",
-        "hook_uart_5x_trampoline",
-        "hook_themes_menu_finish",
-        "hook_theme_create_obj",
-        "hook_menu_set_theme",
-        "hook_app_create",
-        "g_live_fw_version",
-        "wxa_live_page_class",
-        "__custom_bss_start",
-        "__custom_bss_end",
-    ]
+    required_syms = REQUIRED_ELF_SYMS
     for s in required_syms:
         if s not in syms:
             raise KeyError(f"Missing required symbol in ELF: {s}")
@@ -453,6 +536,16 @@ def inspect_firmware(path: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build, audit, and inspect custom QK80 MK2 PLC UF2")
     ap.add_argument("--smoke-1byte", action="store_true", help="Build 1-byte Phase 4 smoke-test UF2")
+    ap.add_argument("--compile-only", action="store_true", help="Compile & check firmware_src/ without stock binary")
+    ap.add_argument("--release", action="store_true", help="Build, audit, and stage UF2 + SHA256SUMS.txt into releases/")
+    ap.add_argument(
+        "--release-notes",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="VERSION",
+        help="Print release notes from CHANGELOG.md (defaults to VERSION.json full_version)",
+    )
     ap.add_argument("--version", action="store_true", help="Print firmware version metadata from VERSION.json and exit")
     ap.add_argument("--inspect", type=Path, default=None, help="Inspect a PLC .uf2 or .bin and print embedded version/hashes")
     ap.add_argument(
@@ -470,8 +563,17 @@ def main() -> None:
         print(f"custom_patch : live.{vinfo['patch_version']}")
         print(f"release_uf2  : {vinfo['release_uf2']}")
         return
+    if args.release_notes is not None:
+        print(extract_release_notes(args.release_notes or None))
+        return
     if args.inspect is not None:
         inspect_firmware(args.inspect)
+        return
+    if args.compile_only:
+        compile_only_check()
+        return
+    if args.release:
+        stage_release(stock_path=args.stock)
         return
     if args.smoke_1byte:
         build_smoke_1byte(stock_path=args.stock)
