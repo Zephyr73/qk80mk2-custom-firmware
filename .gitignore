@@ -1,0 +1,19 @@
+# Vendor & generated firmware binaries
+*.uf2
+*.bin
+*.elf
+*.hex
+*.map
+firmware/
+build/
+
+# Python artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual QSPI/emulator dumps & local temp files
+*.nand
+*.qspi
+scratch/
