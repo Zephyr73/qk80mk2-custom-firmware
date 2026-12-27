@@ -1,0 +1,18 @@
+[project]
+name = "qk80mk2-custom-firmware"
+version = "0.1.0"
+description = "QK80 MK2 AT32F435 custom PLC firmware, Unicorn emulator, and live streaming engine"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "unicorn>=2.1.0",
+    "pillow>=10.0.0",
+    "capstone>=5.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["emu*", "live*", "tools*"]
