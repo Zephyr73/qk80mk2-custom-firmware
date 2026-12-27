@@ -113,7 +113,10 @@ class EmulatorViewer:
 
 
 def main() -> None:
-    EmulatorViewer().run()
+    import sys
+
+    fw_path = sys.argv[1] if len(sys.argv) > 1 else None
+    EmulatorViewer(fw_path=fw_path).run()
 
 
 if __name__ == "__main__":

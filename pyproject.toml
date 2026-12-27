@@ -13,6 +13,9 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
+hardware = [
+    "pyserial>=3.5",
+]
 
 [tool.setuptools.packages.find]
 include = ["emu*", "live*", "tools*"]
