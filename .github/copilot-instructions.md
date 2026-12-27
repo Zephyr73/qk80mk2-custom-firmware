@@ -9,5 +9,6 @@ Follow **[AGENTS.md](../AGENTS.md)** as the primary specification.
 - Never commit `*.uf2`, `*.bin`, `*.elf`, `*.hex`, `*.map`, `firmware/`, `build/`, `releases/`, or `scratch/`. Official release UF2s and `SHA256SUMS.txt` are built, verified across all 21 Gate 1–3 tests, and published exclusively to GitHub Releases via `.github/workflows/release.yml`.
 - Keep `SIZEOF(.data) == 0`, keep `wxa_live_page_on_pause` synchronous (`[obj + 0x2C]`), keep `lzo1x_validate()` before stock `0x0803FE2C`, keep `lv_color_make` BGR, and preserve all 3 rescue parachutes.
 - Wire protocol invariants live in [`docs/PROTOCOL.md`](../docs/PROTOCOL.md); advanced custom Theme/App guide lives in [`docs/CUSTOM_THEMES_AND_APPS.md`](../docs/CUSTOM_THEMES_AND_APPS.md).
+- **Automated versioning & releases:** For firmware changes (`firmware_src/` or patch logic), run `tools/build_uf2.py --bump <patch|minor|major>`, update `CHANGELOG.md`, verify, and push to `master` — `.github/workflows/release.yml` auto-tags and publishes to GitHub Releases whenever `VERSION.json` bumps (skip bumping for docs/CI/test-only commits).
 - License: **MIT License** (`Copyright (c) 2025-2026 Zephyr73`).
 - Verify firmware changes with `.venv\Scripts\python.exe tools/build_uf2.py` and `.venv\Scripts\python.exe -m pytest -v -s`.

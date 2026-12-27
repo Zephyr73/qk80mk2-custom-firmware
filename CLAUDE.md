@@ -7,6 +7,7 @@ See **[AGENTS.md](AGENTS.md)** for the full machine-actionable specification for
 - **`IAMT` wire protocol spec:** Read [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 - **Custom on-device Themes / Apps (high risk):** Read [`docs/CUSTOM_THEMES_AND_APPS.md`](docs/CUSTOM_THEMES_AND_APPS.md).
 - **Plugins / host software:** Do **not** add plugins here. **All plugins target `"Live"`** in [`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins). Stock USB SDK & `FIRMWARE.md` live in [`qk80mk2`](https://github.com/Zephyr73/qk80mk2).
+- **Automated versioning & releases:** When pushing firmware changes (`firmware_src/` or patch logic), bump version via `tools/build_uf2.py --bump <patch|minor|major>`, add the matching `## [<full_version>]` section in `CHANGELOG.md`, verify, and push to `master` — `.github/workflows/release.yml` automatically tags and publishes the GitHub Release when `VERSION.json` changes (no manual `git tag` needed). Do **not** bump `VERSION.json` for docs/CI/test-only commits.
 - **License:** MIT (`Copyright (c) 2025-2026 Zephyr73`). **Contributing:** [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Key Commands

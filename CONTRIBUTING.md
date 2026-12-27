@@ -63,11 +63,11 @@ If you are experimenting with a **new on-device Theme or App**, read **[docs/CUS
 - **Required GitHub Actions secret (maintainer setup):**
   - `STOCK_PLC_V111_URL` — direct download URL for the official QK80 MK2 PLC `v1.1.1` `.bin` or `.uf2` (verified against the exact SHA-256 in `VERSION.json`).
   - `STOCK_PLC_AUTH_HEADER` *(optional)* — HTTP auth header (e.g. `Authorization: token ...`) if the URL requires authentication.
-- **Cutting a release:**
-  1. Bump `VERSION.json` (`patch_version` / `full_version` / `release_uf2`), `pyproject.toml`, and add the matching `## [<full_version>]` section in `CHANGELOG.md`.
+- **Cutting a release (automated on `master` push — no manual `git tag` needed):**
+  1. Run `.venv\Scripts\python.exe tools/build_uf2.py --bump <patch|minor|major>` (updates `VERSION.json` and `pyproject.toml` together) and add the matching `## [<full_version>] - YYYY-MM-DD` section to `CHANGELOG.md`.
   2. Verify locally: `tools/build_uf2.py --release`, full 21-test `pytest -v -s`, physical hardware test, and clean revert to stock `v1.1.1`.
-  3. Commit and push to `master`, then push the matching tag (`git tag v1.1.1-live.1.1.0; git push origin v1.1.1-live.1.1.0`).
-  4. `.github/workflows/release.yml` validates the tag matches `VERSION.json`, builds & audits the UF2, runs **all 21 Gate 1–3 tests (including the 30-min soak)**, extracts patch notes from `CHANGELOG.md`, and publishes `qk80mk2_plc_v*.uf2` + `SHA256SUMS.txt` to **GitHub Releases**.
+  3. Commit and push to `master`. Because `VERSION.json` changed, `.github/workflows/release.yml` triggers automatically, builds & audits the UF2, runs **all 21 Gate 1–3 tests (including the 30-min soak)**, extracts patch notes from `CHANGELOG.md`, creates the `<full_version>` tag, and publishes `qk80mk2_plc_v*.uf2` + `SHA256SUMS.txt` to **GitHub Releases**.
+  4. Docs/CI/test-only commits leave `VERSION.json` untouched so only `ci.yml` runs.
 
 ---
 

@@ -2,8 +2,9 @@ name: Release Firmware
 
 on:
   push:
-    tags:
-      - "v*-live.*"
+    branches: [master]
+    paths:
+      - "VERSION.json"
   workflow_dispatch:
     inputs:
       run_soak:
@@ -20,33 +21,53 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Read & validate version metadata
         id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           python3 - <<'EOF'
-          import json, os
+          import json, os, subprocess
           from pathlib import Path
 
           info = json.loads(Path("VERSION.json").read_text(encoding="utf-8"))
+          stock_ver = info["stock_firmware"]["version"]
+          patch_ver = info["patch_version"]
           full = info["full_version"]
           uf2 = info["release_uf2"]
-          stock_ver = info["stock_firmware"]["version"]
-          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
-          ref_name = os.environ.get("GITHUB_REF_NAME", "")
 
-          if ref_type == "tag" and ref_name != full:
-              raise SystemExit(
-                  f"Tag mismatch: pushed tag {ref_name!r} does not match VERSION.json full_version {full!r}."
-              )
+          if full != f"v{stock_ver}-live.{patch_ver}":
+              raise SystemExit(f"VERSION.json full_version mismatch: {full!r}")
+          if uf2 != f"qk80mk2_plc_{full}.uf2":
+              raise SystemExit(f"VERSION.json release_uf2 mismatch: {uf2!r}")
+
+          tag_exists = (
+              subprocess.run(
+                  ["git", "rev-parse", "-q", "--verify", f"refs/tags/{full}"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+              ).returncode
+              == 0
+          )
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          should_release = "true"
+          if tag_exists and event_name == "push":
+              print(f"::notice::Release tag {full} already exists; skipping automatic release.")
+              should_release = "false"
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"full_version={full}\n")
               fh.write(f"release_uf2={uf2}\n")
               fh.write(f"stock_version={stock_ver}\n")
+              fh.write(f"should_release={should_release}\n")
           EOF
 
       - name: Verify stock PLC v1.1.1 secret is configured
+        if: steps.ver.outputs.should_release == 'true'
         env:
           STOCK_URL: ${{ secrets.STOCK_PLC_V111_URL }}
         run: |
@@ -56,22 +77,26 @@ jobs:
           fi
 
       - name: Install Arm GNU Embedded Toolchain
+        if: steps.ver.outputs.should_release == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi
 
       - name: Set up uv & Python 3.12
+        if: steps.ver.outputs.should_release == 'true'
         uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
 
       - name: Install Python dependencies
+        if: steps.ver.outputs.should_release == 'true'
         run: |
           uv python install 3.12
           uv sync --extra all
 
       - name: Download stock QK80 MK2 PLC v1.1.1
+        if: steps.ver.outputs.should_release == 'true'
         env:
           STOCK_URL: ${{ secrets.STOCK_PLC_V111_URL }}
           STOCK_AUTH: ${{ secrets.STOCK_PLC_AUTH_HEADER }}
@@ -84,11 +109,13 @@ jobs:
           fi
 
       - name: Build, audit & stage release UF2 + SHA256SUMS.txt
+        if: steps.ver.outputs.should_release == 'true'
         run: |
           uv run python tools/build_uf2.py --release
           uv run python tools/build_uf2.py --inspect "releases/${{ steps.ver.outputs.release_uf2 }}"
 
       - name: Run full Gate 1-3 Unicorn emulator suite
+        if: steps.ver.outputs.should_release == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
           RUN_SOAK: ${{ inputs.run_soak }}
@@ -101,6 +128,7 @@ jobs:
           fi
 
       - name: Generate GitHub Release notes from CHANGELOG.md
+        if: steps.ver.outputs.should_release == 'true'
         run: |
           {
             uv run python tools/build_uf2.py --release-notes "${{ steps.ver.outputs.full_version }}"
@@ -114,6 +142,7 @@ jobs:
           } > release_notes.md
 
       - name: Publish GitHub Release
+        if: steps.ver.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.ver.outputs.full_version }}

@@ -5,6 +5,7 @@ Usage:
     python tools/build_uf2.py --compile-only  # Compile & sanity-check firmware_src/ without stock binary
     python tools/build_uf2.py --release       # Build, audit, and stage local gitignored releases/ artifacts
     python tools/build_uf2.py --release-notes # Extract release notes from CHANGELOG.md
+    python tools/build_uf2.py --bump patch    # Bump patch/minor/major in VERSION.json & pyproject.toml
     python tools/build_uf2.py --smoke-1byte   # Build & audit 1-byte Phase 4 smoke-test UF2
 """
 
@@ -30,6 +31,7 @@ if str(ROOT) not in sys.path:
 from emu.memory import load_plc_firmware_file, resolve_stock_plc_bytes  # noqa: E402
 
 VERSION_FILE = ROOT / "VERSION.json"
+PYPROJECT_FILE = ROOT / "pyproject.toml"
 CHANGELOG_FILE = ROOT / "CHANGELOG.md"
 FW_VERSION_TAG_PREFIX = b"QK80MK2_LIVE_FW="
 
@@ -330,6 +332,51 @@ def compile_only_check(*, verbose: bool = True) -> Path:
     return bin_path
 
 
+def bump_version(part: str) -> dict:
+    """Bump patch_version (major|minor|patch) in VERSION.json and sync pyproject.toml."""
+    info = load_version_info()
+    old_full = info["full_version"]
+    stock_ver = info["stock_firmware"]["version"]
+    major, minor, patch = (int(x) for x in info["patch_version"].split("."))
+
+    if part == "major":
+        major, minor, patch = major + 1, 0, 0
+    elif part == "minor":
+        minor, patch = minor + 1, 0
+    elif part == "patch":
+        patch += 1
+    else:
+        raise ValueError(f"Unsupported bump part: {part!r} (expected major, minor, or patch)")
+
+    new_patch = f"{major}.{minor}.{patch}"
+    new_full = f"v{stock_ver}-live.{new_patch}"
+    new_uf2 = f"qk80mk2_plc_{new_full}.uf2"
+
+    info["patch_version"] = new_patch
+    info["full_version"] = new_full
+    info["release_uf2"] = new_uf2
+    VERSION_FILE.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    pep440 = f"{new_patch}+plc{stock_ver}"
+    pyproj_txt = PYPROJECT_FILE.read_text(encoding="utf-8")
+    updated, count = re.subn(
+        r'^(version\s*=\s*")[^"]+(")',
+        rf"\g<1>{pep440}\g<2>",
+        pyproj_txt,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if count != 1:
+        raise RuntimeError(f"Could not update version field in {PYPROJECT_FILE.name}")
+    PYPROJECT_FILE.write_text(updated, encoding="utf-8", newline="\n")
+
+    print(f"Bumped firmware version: {old_full} -> {new_full}")
+    print(f"  VERSION.json   : full_version={new_full}, release_uf2={new_uf2}")
+    print(f"  pyproject.toml : version={pep440}")
+    print(f"  Next step      : add '## [{new_full}] - YYYY-MM-DD' section to CHANGELOG.md, verify, and push to master.")
+    return info
+
+
 def extract_release_notes(version: str | None = None) -> str:
     """Extract the CHANGELOG.md section body for the given (or current VERSION.json) version."""
     vinfo = load_version_info()
@@ -547,6 +594,12 @@ def main() -> None:
         help="Print release notes from CHANGELOG.md (defaults to VERSION.json full_version)",
     )
     ap.add_argument("--version", action="store_true", help="Print firmware version metadata from VERSION.json and exit")
+    ap.add_argument(
+        "--bump",
+        choices=("patch", "minor", "major"),
+        default=None,
+        help="Bump custom patch_version in VERSION.json and sync pyproject.toml",
+    )
     ap.add_argument("--inspect", type=Path, default=None, help="Inspect a PLC .uf2 or .bin and print embedded version/hashes")
     ap.add_argument(
         "--stock",
@@ -562,6 +615,9 @@ def main() -> None:
         print(f"source_stock : v{sm['version']} ({sm['release_date']}, sha256={sm['bin_sha256']})")
         print(f"custom_patch : live.{vinfo['patch_version']}")
         print(f"release_uf2  : {vinfo['release_uf2']}")
+        return
+    if args.bump is not None:
+        bump_version(args.bump)
         return
     if args.release_notes is not None:
         print(extract_release_notes(args.release_notes or None))

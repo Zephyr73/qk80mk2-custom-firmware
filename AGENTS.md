@@ -70,3 +70,18 @@ Machine-actionable specification for AI coding agents modifying, auditing, or de
 Any firmware change under `firmware_src/` or `tools/build_uf2.py` must pass both `tools/build_uf2.py` (0 unexpected stock diffs) and the full `pytest -v -s` suite before flashing to hardware.
 
 *(Note: on Windows with Unicorn 2.1.4, a harmless `faulthandler` trace may print during process teardown while pytest still exits `0`.)*
+
+## 6. Automated Versioning & Release Policy (AI Harness Contract)
+The AI agent manages dual versioning (`v<stock>-live.<major>.<minor>.<patch>`) and changelog entries automatically — **do NOT ask the user to manually create or push git tags.**
+
+- **Always check current version first:** `.venv\Scripts\python.exe tools/build_uf2.py --version` (reads `VERSION.json`).
+- **When committing/pushing changes that modify the built firmware** (`firmware_src/`, patch table/linker/UF2 logic in `tools/build_uf2.py`, or rebasing onto a new stock PLC version):
+  1. Choose the SemVer bump on `patch_version`:
+     - `patch` — bugfix, safety tightening, or internal cleanup
+     - `minor` — backward-compatible new firmware feature or behavior change
+     - `major` — breaking change to the `IAMT` wire protocol or host contract
+  2. Run `.venv\Scripts\python.exe tools/build_uf2.py --bump <patch|minor|major>` (updates `VERSION.json` and `pyproject.toml` in lockstep).
+  3. Add a matching `## [<full_version>] - YYYY-MM-DD` section at the top of `CHANGELOG.md` (Added / Changed / Fixed / Technical Details / Verification) and verify extraction with `tools/build_uf2.py --release-notes`.
+  4. Verify locally with `tools/build_uf2.py --release` and `pytest -v -s` (all 21 Gate 1–3 tests).
+  5. Commit and push to `origin master`. Pushing the bumped `VERSION.json` to `master` automatically triggers `.github/workflows/release.yml`, which downloads stock `v1.1.1`, builds & audits the UF2, runs all 21 Gate 1–3 tests, creates the matching git tag, and publishes the GitHub Release with `CHANGELOG.md` notes + `SHA256SUMS.txt`.
+- **When committing docs-only, CI-only, or emulator/test-only changes** that do **not** change the built firmware binary: do **NOT** bump `VERSION.json` (only `ci.yml` will run; no spurious firmware release is created).
