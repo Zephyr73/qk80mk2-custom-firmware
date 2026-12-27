@@ -19,7 +19,7 @@ Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD micro
 - **100% reversible** — official stock `v1.1.1` (or newer) `.uf2` images flash back cleanly anytime via `cfg.qwertykeys.com`.
 
 > [!WARNING]
-> **Flash at your own risk.** Although this firmware is verified across 19 automated emulator tests and tested on real hardware with multiple rescue parachutes, the AT32F435 bootloader is protected by hardware Flash Access Protection (FAP). **Never** disable FAP via SWD (triggers an automatic 1 MB mass-erase destroying the bootloader). Always use a direct rear motherboard USB port when flashing and never unplug mid-update.
+> **Flash at your own risk.** Although this firmware is verified across 21 automated emulator tests and tested on real hardware with multiple rescue parachutes, the AT32F435 bootloader is protected by hardware Flash Access Protection (FAP). **Never** disable FAP via SWD (triggers an automatic 1 MB mass-erase destroying the bootloader). Always use a direct rear motherboard USB port when flashing and never unplug mid-update.
 
 ---
 
@@ -27,15 +27,16 @@ Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD micro
 
 If you just want to flash and use the `"Live"` theme without installing a compiler:
 
-1. Grab [`releases/qk80mk2_plc_live.uf2`](releases/qk80mk2_plc_live.uf2) (checksum in [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)):
+1. Download **`qk80mk2_plc_v1.1.1-live.1.1.0.uf2`** and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/Zephyr73/qk80mk2-custom-firmware/releases/latest)** (current version **`v1.1.1-live.1.1.0`** — stock PLC `v1.1.1` + custom patch `live.1.1.0`; see [`CHANGELOG.md`](CHANGELOG.md)):
    ```text
-   SHA-256: 92908fdcb818d0990012c6856ac9ec0befe07d2db9ec3a0915f2c233376c85c2
+   SHA-256: f98e745e5919f34f3f02ab45414376a99d8de791988a24cb2e75292e79a60abb
    ```
-   Verify locally if desired (PowerShell):
+   Verify locally (or inspect the embedded version tag inside any `.uf2`/`.bin`):
    ```powershell
-   Get-FileHash releases\qk80mk2_plc_live.uf2 -Algorithm SHA256
+   Get-FileHash qk80mk2_plc_v1.1.1-live.1.1.0.uf2 -Algorithm SHA256
+   .venv\Scripts\python.exe tools/build_uf2.py --inspect qk80mk2_plc_v1.1.1-live.1.1.0.uf2
    ```
-2. Flash `releases/qk80mk2_plc_live.uf2` via `cfg.qwertykeys.com` (direct rear USB port, do not unplug mid-update).
+2. Flash `qk80mk2_plc_v1.1.1-live.1.1.0.uf2` via `cfg.qwertykeys.com` (direct rear USB port, do not unplug mid-update).
 3. On the keyboard, open **Themes → Live** (or press the hardware theme-switching button until you see the big-clock screensaver).
 4. Close `cfg.qwertykeys.com` (it holds the USB CDC serial port) and stream a plugin from the companion **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)** repository.
 
@@ -69,9 +70,18 @@ Drop the official `qk80mk2_plc_v1.1.1_*.uf2` (or `.bin`) into `firmware/` (gitig
 ```
 You can also pass `--stock path\to\stock.uf2` or set the `QK80_STOCK_PLC` environment variable.
 
-The builder compiles `firmware_src/`, verifies every single modified byte in stock `v1.1.1` against an explicit **36-byte whitelist**, checks the `<= 0xF6800` flash size limit (protecting the 3 × 2 KB `eeconfig` pages at `0x080FE800`), validates UF2 round-trip integrity, and outputs reproducible images matching [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt):
+The builder compiles `firmware_src/`, verifies every single modified byte in stock `v1.1.1` against an explicit **43-byte whitelist**, checks the `<= 0xF6800` flash size limit (protecting the 3 × 2 KB `eeconfig` pages at `0x080FE800`), validates UF2 round-trip integrity, and outputs reproducible images:
 - `build/qk80mk2_plc_live.bin`
 - `build/qk80mk2_plc_live.uf2`
+- `build/qk80mk2_plc_v1.1.1-live.1.1.0.uf2`
+
+Useful developer flags:
+```powershell
+.venv\Scripts\python.exe tools/build_uf2.py --compile-only   # Compile/check firmware_src/ without stock binary
+.venv\Scripts\python.exe tools/build_uf2.py --release        # Stage versioned UF2 + SHA256SUMS.txt into local gitignored releases/
+.venv\Scripts\python.exe tools/build_uf2.py --inspect <path> # Read embedded version tag & hashes from any .uf2/.bin
+.venv\Scripts\python.exe tools/build_uf2.py --version        # Print VERSION.json metadata
+```
 
 ### 4. Optional 1-byte smoke test (recommended on new setups)
 Build a harmless 1-byte edit (`"Flappy Bird"` → `"Flappy Birb"`):
@@ -84,10 +94,12 @@ Flash `build/qk80mk2_plc_smoke_1byte.uf2` via `cfg.qwertykeys.com` → verify `"
 
 ## Plugins & Companion Software
 
-This repository is strictly for **building, testing, and debugging the firmware**. All plugins, the standalone streaming SDK, and plugin development docs live in the separate plugins repository:
+This repository is strictly for **building, testing, and debugging the firmware**. All plugins, the portable native host app, the Python SDK, and plugin development docs live in the companion repositories:
 
-- **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)** — ready-made plugins (including the Windows SMTC Music Player and minimal starter plugin), `LivePlugin` host runner, plugin authoring guide, plugin debugging guide, and plugin-focused AI coding agent guides.
-- **[docs/PROTOCOL.md](docs/PROTOCOL.md)** — canonical firmware-side `IAMT` wire protocol specification (for anyone writing a custom client in Rust, C#, TypeScript, Go, or C++).
+- **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)** — Portable native Rust app (`qk80-app.exe` + `qk80.exe` CLI with system tray), GitHub Marketplace, `qk80_sdk`, and 8 ready-made plugins (`hello`, `music`, `steam`, `weather`, `volume`, `ticker`, `pet`, `telemetry`). **All plugins should target the `"Live"` theme** (zero flash wear, zero bricking risk).
+- **[`qk80mk2`](https://github.com/Zephyr73/qk80mk2)** — Stock USB CDC/HID SDK & CLI, `PROTOCOL.md`, and `FIRMWARE.md` (complete dual-MCU reverse-engineering reference).
+- **[docs/PROTOCOL.md](docs/PROTOCOL.md)** — Canonical firmware-side `IAMT` wire protocol specification (for writing custom clients in Rust, C#, TypeScript, Go, or C++).
+- **[docs/CUSTOM_THEMES_AND_APPS.md](docs/CUSTOM_THEMES_AND_APPS.md)** — Advanced, risk-gated guide for developers who want to create a **new on-device Theme or App** directly inside the AT32F435 PLC firmware.
 
 ---
 
@@ -99,7 +111,7 @@ Test firmware changes with **zero physical hardware risk** using the built-in Un
 # Interactive 320×172 tkinter preview (stock v1.1.1 or custom Live firmware)
 .venv\Scripts\python.exe -m emu.viewer build/qk80mk2_plc_live.bin
 
-# Run all 19 automated Gate 1–3 tests (stock calibration, parachutes, fuzzing, LZO1X, 30-min soak)
+# Run all 21 automated Gate 1–3 tests (stock calibration, parachutes, Menu preservation, versioning, fuzzing, LZO1X, 30-min soak)
 .venv\Scripts\python.exe -m pytest -v -s
 ```
 
@@ -109,8 +121,11 @@ Viewer shortcuts: `Enter`/`m` (Menu/Confirm), `Esc` (Back), Arrow keys (Navigate
 
 ## Documentation & AI Agent Guides
 
-- **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** — Firmware memory map, all 36 whitelisted stock patch bytes, rescue parachutes, heap management, and Unicorn emulator debugging guide.
+- **[CHANGELOG.md](CHANGELOG.md)** — Dual-version scheme (`v<stock>-live.<major>.<minor>.<patch>`) and full release patch notes (`VERSION.json` is the single source of truth).
+- **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** — Firmware memory map, all 43 whitelisted stock patch bytes, rescue parachutes, heap management, lessons learned, and Unicorn emulator debugging guide.
 - **[docs/PROTOCOL.md](docs/PROTOCOL.md)** — Canonical `IAMT` wire protocol specification implemented by `firmware_src/live_proto.c`.
+- **[docs/CUSTOM_THEMES_AND_APPS.md](docs/CUSTOM_THEMES_AND_APPS.md)** — Safety-gated guide for building a new custom on-device Theme or App (for advanced developers who accept hardware risk; regular plugins should always target `"Live"`).
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Safe firmware PR workflow, emulator gates, and release artifact policy.
 - **AI coding agent instructions** (firmware-only):
   - [AGENTS.md](AGENTS.md) — Universal firmware spec (Antigravity, Codex, Cursor, Windsurf, Amp, Jules, etc.)
   - [CLAUDE.md](CLAUDE.md) — Claude Code entrypoint
@@ -121,23 +136,22 @@ Viewer shortcuts: `Enter`/`m` (Menu/Confirm), `Esc` (Back), Arrow keys (Navigate
 ## Repository Layout
 
 ```text
-releases/          Prebuilt qk80mk2_plc_live.uf2 ready to flash + SHA256SUMS.txt
+.github/workflows/ CI checks (compile + emulator gates) & automated GitHub Releases publishing
+VERSION.json       Single source of truth for source stock version + custom patch version
+CHANGELOG.md       Versioning scheme & patch notes
 firmware_src/      C/Thumb-2 custom PLC extension linked at 0x080B6800 (4 files + linker.ld)
-tools/build_uf2.py Compiles, audits 36-byte stock patch whitelist, and packs Microsoft UF2
+tools/build_uf2.py Compiles, audits 43-byte stock patch whitelist, inspects version tags, stages releases/, and packs UF2
 emu/               Unicorn AT32F435 emulator, QSPI/LCD/WDT/ERTC stubs, tkinter viewer
 live/              Minimal IAMT protocol reference implementation used by Gate 3 tests
-tests/             Automated Gate 1–3 regression, fuzz, and 30-min soak suites (19 tests)
-docs/              DEVELOPMENT.md and PROTOCOL.md
+tests/             Automated Gate 1–3 regression, fuzz, and 30-min soak suites (21 tests)
+docs/              DEVELOPMENT.md, PROTOCOL.md, and CUSTOM_THEMES_AND_APPS.md
 ```
 
 ---
 
 ## License & Attribution
 
-Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
+Licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2025-2026 Zephyr73`).
 
-- You **may** use, fork, modify, and redistribute this project for **noncommercial purposes** (personal projects, hobby use, research, education, open-source community tools).
-- You **must** keep attribution (`Required Notice: Copyright (c) 2025-2026 Zephyr73`) and a link/copy of the license with any distributed copy or derivative.
-- Commercial / for-profit use is **not** permitted without separate permission from the author.
-
-Unmodified official QK80 MK2 stock firmware binaries are **not** included separately in this repository and remain the property of Qwertykeys. The prebuilt `releases/qk80mk2_plc_live.uf2` image is provided for convenience alongside the full build-from-source toolchain.
+- You are free to use, fork, modify, distribute, and build on this project for any purpose (personal or commercial), provided you keep the copyright and license notice for attribution.
+- **Third-Party Notice:** **Zero firmware binaries are committed to git** — neither unmodified official QK80 MK2 stock firmware binaries (Master `nRF52840` and PLC `AT32F435`, which remain the property of Qwertykeys) nor prebuilt custom images are stored in the repository tree. Official patched UF2 images are built and verified by CI/CD and published exclusively on **[GitHub Releases](https://github.com/Zephyr73/qk80mk2-custom-firmware/releases)** alongside the full build-from-source toolchain (local builds require supplying your own copy of stock PLC firmware `v1.1.1`).

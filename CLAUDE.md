@@ -5,7 +5,9 @@ See **[AGENTS.md](AGENTS.md)** for the full machine-actionable specification for
 ## Quick Pointers
 - **Modifying / debugging firmware:** Read [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md). Keep Master (`nRF52840`) 100% stock, respect `<= 0xF6800` PLC size limit, never touch bootloader (`0x08000000..0x08007FFF`), Option Bytes (`0x1FFFC000`), or `eeconfig` (`0x080FE800..0x080FFFFF`), keep `SIZEOF(.data) == 0`, preserve synchronous `wxa_live_page_on_pause` (`[obj + 0x2C]`), and preserve all 3 rescue parachutes.
 - **`IAMT` wire protocol spec:** Read [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
-- **Plugins / host software:** Do **not** add plugins here. Use the companion repo [`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins).
+- **Custom on-device Themes / Apps (high risk):** Read [`docs/CUSTOM_THEMES_AND_APPS.md`](docs/CUSTOM_THEMES_AND_APPS.md).
+- **Plugins / host software:** Do **not** add plugins here. **All plugins target `"Live"`** in [`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins). Stock USB SDK & `FIRMWARE.md` live in [`qk80mk2`](https://github.com/Zephyr73/qk80mk2).
+- **License:** MIT (`Copyright (c) 2025-2026 Zephyr73`). **Contributing:** [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Key Commands
 ```powershell

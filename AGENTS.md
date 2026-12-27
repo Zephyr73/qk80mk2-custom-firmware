@@ -3,10 +3,12 @@
 Machine-actionable specification for AI coding agents modifying, auditing, or debugging this **firmware-only** repository.
 
 ## 1. Repository Scope
-- **This repository is firmware, Unicorn emulator, and Gate 1–3 verification tests only** (`firmware_src/`, `tools/build_uf2.py`, `emu/`, `tests/`, `docs/DEVELOPMENT.md`, `docs/PROTOCOL.md`, plus `live/` kept solely as the canonical protocol reference for Gate 3 tests).
-- **Do NOT add plugins, GUI apps, or plugin-specific dependencies (e.g. `winrt-*`) here.** All plugins and plugin authoring guides live in the companion repository:
-  - `https://github.com/Zephyr73/qk80mk2-plugins`
-- License: **PolyForm Noncommercial License 1.0.0** (`Required Notice: Copyright (c) 2025-2026 Zephyr73`).
+- **This repository is firmware, Unicorn emulator, and Gate 1–3 verification tests only** (`firmware_src/`, `tools/build_uf2.py`, `emu/`, `tests/`, `docs/DEVELOPMENT.md`, `docs/PROTOCOL.md`, `docs/CUSTOM_THEMES_AND_APPS.md`, plus `live/` kept solely as the canonical protocol reference for Gate 3 tests).
+- **Do NOT add plugins, GUI apps, or plugin-specific dependencies (e.g. `winrt-*`) here.** **All plugins must target the `"Live"` theme** in the companion repository:
+  - `https://github.com/Zephyr73/qk80mk2-plugins` — portable native app, `qk80_sdk`, Marketplace, and plugins.
+  - `https://github.com/Zephyr73/qk80mk2` — stock USB SDK, `PROTOCOL.md`, and complete dual-MCU `FIRMWARE.md`.
+- For advanced developers willing to risk modifying firmware directly (custom on-device Theme or App), follow `docs/CUSTOM_THEMES_AND_APPS.md`.
+- License: **MIT License** (`Copyright (c) 2025-2026 Zephyr73`).
 - Never commit personal absolute paths or secrets.
 
 ## 2. Non-Negotiable Hardware Safety Rules
@@ -16,8 +18,8 @@ Machine-actionable specification for AI coding agents modifying, auditing, or de
   - Option Bytes / USD (FAP): `0x1FFFC000`
   - Wear-leveled `eeconfig`: `0x080FE800..0x080FFFFF`
 - **Hard flash image size limit:** `<= 0xF6800` (`1,009,664 B`).
-- **Never commit** `*.uf2`, `*.bin`, `*.elf`, `*.hex`, `*.map`, `firmware/`, `build/`, `.venv/`, or `scratch/` — the single explicit exception is the curated release image `releases/qk80mk2_plc_live.uf2` (with `releases/SHA256SUMS.txt`), which must only be updated after passing both `tools/build_uf2.py` and the full 19-test Gate 1–3 suite.
-- **Strict binary diff whitelist:** every modified byte below `0x080B6800` must remain explicitly whitelisted and verified against stock `v1.1.1` in `tools/build_uf2.py` (currently **36 bytes** across 15 ranges).
+- **Never commit** `*.uf2`, `*.bin`, `*.elf`, `*.hex`, `*.map`, `firmware/`, `build/`, `releases/`, `.venv/`, or `scratch/`. Local developer release artifacts go in gitignored `releases/` (`tools/build_uf2.py --release`); official release binaries are built, verified (all 21 Gate 1–3 tests), and published exclusively to GitHub Releases via `.github/workflows/release.yml`.
+- **Strict binary diff whitelist:** every modified byte below `0x080B6800` must remain explicitly whitelisted and verified against stock `v1.1.1` in `tools/build_uf2.py` (currently **43 bytes** across 17 ranges).
 - **Keep `SIZEOF(.data) == 0`:** custom static state lives strictly in `.bss` (`0x2007A000`, zeroed by `hook_early_boot_wdt()`).
 - **Preserve all 3 rescue parachutes** in `firmware_src/rescue.c`:
   1. Stackless `fault_to_bootloader()` on `HardFault`/`MemManage`/`BusFault`/`UsageFault`.
@@ -33,13 +35,24 @@ Machine-actionable specification for AI coding agents modifying, auditing, or de
 - `firmware_src/rescue.c` — fault parachute, `WDT`, `BPR6` strike counter, rescue chord, superloop tick.
 - `firmware_src/live_proto.c` — UART `0x50..0x54` hook for `type == 0x80` (`IAMT`), table CRC-16, `lzo1x_validate()`, opcodes `0x00..0x04`.
 - `firmware_src/live_page.c` — `wxa_live_page_class`, pure-black big-clock screensaver (`STOCK_FONT_47` + `STOCK_FONT_16`), synchronous `on_pause`, theme menu/button hooks.
-- `tools/build_uf2.py` — compiler driver, 36-byte patch auditor, UF2 packer, `--smoke-1byte` generator.
+- `tools/build_uf2.py` — compiler driver, 43-byte patch auditor, UF2 packer, `--smoke-1byte` generator.
 - `emu/` — Unicorn AT32F435 emulator, QSPI/LCD/WDT/ERTC stubs, tkinter viewer (`python -m emu.viewer`).
 - `tests/` — Gate 1 (stock calibration), Gate 2 (Live firmware, parachutes, fuzz, theme button w/ ABKT), Gate 3 (bit-exact LZO1X + 30-min soak).
-- `docs/DEVELOPMENT.md` — architecture, memory map, patch table, rescue parachutes.
+- `docs/DEVELOPMENT.md` — architecture, memory map, patch table, rescue parachutes, lessons learned.
 - `docs/PROTOCOL.md` — canonical `IAMT` wire protocol spec.
+- `docs/CUSTOM_THEMES_AND_APPS.md` — risk-gated, address-verified guide for adding a custom on-device Theme or App.
+- `CONTRIBUTING.md` — safe PR workflow, emulator gates, and release artifact policy.
 
-## 4. Build, Emulate & Verify Commands
+## 4. Lessons Learned: What Works & What Doesn't
+- **BGR vs RGB565:** `lv_color_make(r,g,b)` is **24-bit BGR** (`{b,g,r}`) for LVGL styles/rects, while framebuffer `0x20002940` is **16-bit LE RGB565**.
+- **Deferred delete trap:** `0x0801BCD8` is `lv_obj_del_async()`; freeing 224 KB in `dtor` collides with `Default+ABKT` heap up to `0x2007FCE0`. Keep synchronous `wxa_live_page_on_pause` at `[obj + 0x2C]` and check `target[0x30] == 0` in `event_cb`.
+- **Master `v1.1.1` quirks:** Always send `outer_w=320, outer_h=173` (avoids hardware `udiv` reset), and isolate the 20-byte outer header in the first `0xE1` packet (`off=0, len=20`) so 12-byte `op=0x02`/`0x03` commit reliably.
+- **Unchecked `lzo1x_decompress` (`0x0803FE2C`):** Always run `lzo1x_validate()` first (exact `0x11 0x00 0x00` EOF + bounds check) and enforce `align4(12 + comp_len) + w*h*2 <= 114,688` for partial rects.
+- **Custom app boot-loop hazard:** Stock `0x080309BC` saves `BIRD`/`ANIM` index in `eeconfig` bits `[8:5]` (`0x080309FA`) for auto-relaunch at boot (`0x0803126A`); leave bits `[8:5]` at `0` for custom apps.
+- **FAP lock:** Never disable AT32F435 FAP via SWD (mass-erases all 1 MB including bootloader).
+- **Emulator notes:** `USART3` RX ring has only 3 usable slots (`mod 4`); `eeconfig` flushes after a 4 s debounce; Unicorn 2.1.4 on Windows prints a harmless `faulthandler` trace on teardown.
+
+## 5. Build, Emulate & Verify Commands
 *(Shell note on Windows: PowerShell 5.1 does not support `&&` — use `;`.)*
 ```powershell
 # Build & audit patched UF2
@@ -51,7 +64,7 @@ Machine-actionable specification for AI coding agents modifying, auditing, or de
 # Targeted fast sanity check (Gate 1-3)
 .venv\Scripts\python.exe -m pytest -k "uart_0x60 or fresh_boot or cdc_wire_framing" -v
 
-# Full 19-test Gate 1-3 regression + soak suite (~9 min)
+# Full 21-test Gate 1-3 regression + soak suite (~11 min)
 .venv\Scripts\python.exe -m pytest -v -s
 ```
 Any firmware change under `firmware_src/` or `tools/build_uf2.py` must pass both `tools/build_uf2.py` (0 unexpected stock diffs) and the full `pytest -v -s` suite before flashing to hardware.

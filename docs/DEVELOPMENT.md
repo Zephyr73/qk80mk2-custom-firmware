@@ -31,11 +31,11 @@ PLC MCU — Artery AT32F435 (ARM Cortex-M4F, 216 MHz, 1 MB Flash, 512 KB SRAM)
 | Range | Size | Purpose |
 |---|---:|---|
 | `0x08000000..0x08007FFF` | 32 KB | Vendor bootloader (FAP-locked — **NEVER TOUCH**) |
-| `0x08008000..0x080B67FF` | 714,752 B | Stock PLC `v1.1.1` app (only 36 whitelisted bytes patched) |
-| `0x080B6800..0x080FE7FF` | ~288 KB | **Custom extension region** (`live_ext`: currently **3,800 B**) |
+| `0x08008000..0x080B67FF` | 714,752 B | Stock PLC `v1.1.1` app (only 43 whitelisted bytes patched) |
+| `0x080B6800..0x080FE7FF` | ~288 KB | **Custom extension region** (`live_ext`: currently **4,100 B**) |
 | `0x080FE800..0x080FFFFF` | 6 KB | 3 × 2 KB wear-leveled `eeconfig` (**HARD LIMIT: image `<= 0xF6800`**) |
 
-- Current total image size: **`718,552 B` (`0xAF6D8`)** — **71.2%** of the `0xF6800` (`1,009,664 B`) hard limit.
+- Current total image size: **`718,852 B` (`0xAF804`)** — **71.2%** of the `0xF6800` (`1,009,664 B`) hard limit.
 - `Option Bytes / USD` (`0x1FFFC000`): hardware Flash Access Protection (FAP). **Never modify or erase.**
 
 ### Internal SRAM (512 KB: `0x20000000..0x2007FFFF`)
@@ -63,27 +63,29 @@ PLC MCU — Artery AT32F435 (ARM Cortex-M4F, 216 MHz, 1 MB Flash, 512 KB SRAM)
 | `stock_syms.h` | Verified `v1.1.1` ROM/RAM addresses, `lv_obj_class_t`, `wxa_img_dsc_t`, `lv_color_make()` (24-bit **BGR**!), `STOCK_FONT_16` (`0x080488A8`), `STOCK_FONT_47` (`0x0804F190`). |
 | `rescue.c` | Stackless `fault_to_bootloader()`, `hook_early_boot_wdt()` (zeroes custom `.bss`, increments `BPR6`, starts 4 s `WDT`), `hook_superloop_tick()` (feeds `WDT`, clears `BPR6` after 2 s, checks `Esc+Bksp+Space` during first 3 s, ticks Live standby/clock). |
 | `live_proto.c` | Naked `hook_uart_5x_trampoline` intercepting UART `0x50..0x54` for `type == 0x80` (`IAMT`), 256-entry table CRC-16/CCITT-FALSE, strict bounds-checked `lzo1x_validate()` run **before** stock `lzo1x_decompress` (`0x0803FE2C`), opcode handlers `0x00..0x04`. |
-| `live_page.c` | `wxa_live_page_class` (36 B `lv_obj_class_t`, instance size `0x64`), pure-black `#000000` big-clock screensaver (`STOCK_FONT_47` @ `y=-14`, `STOCK_FONT_16` status @ `y=58`), synchronous `wxa_live_page_on_pause`, `hook_themes_menu_finish`, `hook_theme_create_obj`. |
+| `live_page.c` | `wxa_live_page_class` (36 B `lv_obj_class_t`, instance size `0x64`), pure-black `#000000` big-clock screensaver (`STOCK_FONT_47` @ `y=-14`, `STOCK_FONT_16` status @ `y=58`), synchronous `wxa_live_page_on_pause`, `hook_themes_menu_finish`, `hook_theme_create_obj`, `hook_menu_set_theme`, `hook_app_create`. |
 
 ---
 
-## 4. Complete 36-Byte Stock Patch Whitelist (`tools/build_uf2.py`)
+## 4. Complete 43-Byte Stock Patch Whitelist (`tools/build_uf2.py`)
 
 `tools/build_uf2.py` asserts every original byte matches stock `v1.1.1` before patching and **fails the build** if even 1 unexpected byte changes below `0x080B6800`:
 
 | Address | Bytes | Change | Purpose |
 |---|---:|---|---|
 | `0x0800800C..0x0800801B` | 12 | `HardFault`/`MemManage`/`BusFault`/`UsageFault` vectors → `fault_to_bootloader \| 1` | Stackless crash-to-bootloader parachute |
-| `0x08016DE6..0x08016DE9` | 3 | `bl 0x080193EA` → `bl hook_early_boot_wdt` | Init `.bss`, 4 s `WDT`, 3-strike `BPR6` |
+| `0x08016DE6..0x08016DE9` | 2 | `bl 0x080193EA` → `bl hook_early_boot_wdt` | Init `.bss`, 4 s `WDT`, 3-strike `BPR6` |
 | `0x08017934..0x08017937` | 4 | `sub.w r2,r3,#0x50` → `b.w hook_uart_5x_trampoline` | Intercept `IAMT` (`type=0x80`) before QSPI |
 | `0x0802AADC..0x0802AADD` | 2 | `strb r2,[r3]` → `nop` (`00bf`) | Stop `wxa_set_theme_palette(>4)` resetting theme `5` to `0` |
+| `0x08030922..0x08030925` | 4 | `bl 0x0802A9EC` → `bl hook_menu_set_theme` | Free Live SRAM buffers synchronously when switching themes via Menu |
+| `0x08030A94..0x08030A97` | 4 | `bl 0x080309BC` → `bl hook_app_create` | Free Live SRAM buffers synchronously before launching apps (`BIRD`/`ANIM`) |
 | `0x08030C4C..0x08030C4F` | 4 | `bl lv_obj_class_create_obj` → `bl hook_theme_create_obj` | Route `theme_id == 5` to `wxa_live_page_class` |
 | `0x0803128C`, `0x080312A0`, `0x080312A4` | 3 × 1 | `04` → `05` | Themes menu item count & clamp |
 | `0x080312F8..0x080312FB` | 4 | `bl wxa_menu_add_item` → `bl hook_themes_menu_finish` | Append 5th menu item `"Live"` (`"THEM"`, idx `4`) |
 | `0x080317D6` | 1 | `04` → `05` (`cmp r5, #5`) | Hardware theme button cycles `1..5..1` |
 | `0x08047BA0..0x08047BA3` | 3 | `0x0803D093` → `hook_superloop_tick \| 1` | Feed `WDT`, rescue combo, Live tick |
 
-*(Contiguous diff count reports 36 changed bytes across 15 ranges because high bytes of some words/vectors match stock.)*
+*(Contiguous diff count reports 43 changed bytes across 17 ranges because high bytes of some words/vectors match stock.)*
 
 ---
 
@@ -108,9 +110,14 @@ PLC MCU — Artery AT32F435 (ARM Cortex-M4F, 216 MHz, 1 MB Flash, 512 KB SRAM)
 
 # 1-byte smoke-test UF2 ("Flappy Bird" -> "Flappy Birb" @ 0x0804948A)
 .venv\Scripts\python.exe tools/build_uf2.py --smoke-1byte
+
+# CI/release & inspection helpers
+.venv\Scripts\python.exe tools/build_uf2.py --compile-only
+.venv\Scripts\python.exe tools/build_uf2.py --release
+.venv\Scripts\python.exe tools/build_uf2.py --inspect releases/qk80mk2_plc_v1.1.1-live.1.1.0.uf2
 ```
 
-Compiler flags: `-mcpu=cortex-m4 -mthumb -Os -ffunction-sections -fdata-sections -fno-common -nostdlib -nostartfiles -Wall -Wextra -Werror`. All 6 entry symbols are explicitly preserved via `-Wl,-u,<sym>`.
+Compiler flags: `-mcpu=cortex-m4 -mthumb -Os -ffunction-sections -fdata-sections -fno-common -nostdlib -nostartfiles -Wall -Wextra -Werror`. All 9 entry and version symbols are explicitly preserved via `-Wl,-u,<sym>`.
 
 ---
 
@@ -124,10 +131,10 @@ Key bindings: `Enter`/`m` (Menu/Confirm), `Esc` (Back), Arrow keys, `Space`. Sta
 
 ### Automated Gate Suites (`pytest`)
 - `tests/test_gate1_stock.py` — 5 calibration tests on unmodified stock `v1.1.1` (4 themes, Flappy Bird, ABKT+QSPI, `UART 0x60`, hard memory safety traps).
-- `tests/test_gate2_live.py` — 10 adversarial tests on custom firmware (default boot + WDT, stackless HardFault, 3-strike boot-loop, early rescue combo, 5-theme cycle + reboot persistence, all `IAMT` opcodes + timeout, stock ABKT/Flappy compat, adversarial fuzzing, 1,000 consecutive updates, `KEY_SCR_HOME` + ABKT regression).
+- `tests/test_gate2_live.py` — 12 adversarial tests on custom firmware (default boot + WDT, stackless HardFault, 3-strike boot-loop, early rescue combo, 5-theme cycle + reboot persistence, all `IAMT` opcodes + timeout, stock ABKT/Flappy compat, adversarial fuzzing, 1,000 consecutive updates, `KEY_SCR_HOME` + ABKT regression, Menu canvas preservation + synchronous release on theme/app switch, version metadata + embedded `.rodata` tag).
 - `tests/test_gate3_streaming.py` — 4 streaming tests (LZO1X bit-exactness vs stock `0x0803FE2C`, `LiveCanvas` dirty-rect/dedup/disconnect, `CDCTransport` Master-relay wire framing, 30-min virtual-time soak test).
 
-Run all 19 tests (takes ~9 min wall-clock) or filter with `-k`:
+Run all 21 tests (takes ~11 min wall-clock) or filter with `-k`:
 ```powershell
 .venv\Scripts\python.exe -m pytest -v -s
 .venv\Scripts\python.exe -m pytest tests/test_gate2_live.py -k "hardware_theme_button" -v -s
@@ -140,3 +147,23 @@ Run all 19 tests (takes ~9 min wall-clock) or filter with `-k`:
 - `USART3` RX ring has only 3 usable slots (`mod 4`); in Unicorn, `emu.pump_uart()` pumps chunks cleanly.
 - Stock `eeconfig` writes to `0x080FE800..0x080FFFFF` are buffered in RAM `0x2000132C` and flushed after a **4-second debounce**.
 - Key matrix (`UART 0x2A`): `Fn=(5,13)`, `Enter=(3,13)`, `Bksp=(1,14)`, `Esc=(0,0)`, `Space=(5,6)`, `SCR_HOME=(3,14)` (theme button), `Up/Down/Left/Right=(4,14)/(5,15)/(5,14)/(4,15)`.
+
+---
+
+## 8. Lessons Learned: What Works & What Doesn't
+
+Hard-won gotchas encountered while developing and verifying this firmware:
+
+| Issue Encountered | What Happened | What Works Instead |
+|---|---|---|
+| `lv_color_make` channel order | Passing RGB produced swapped red/blue on LVGL styles and rects. | QK80 MK2 LVGL uses **24-bit BGR (`{b, g, r}`)** for styles/rects (`stock_syms.h`), while LCD framebuffer `0x20002940` uses **16-bit LE RGB565**. |
+| `Live → Default+ABKT` heap collision | Stock `0x0801BCD8` is `lv_obj_del_async()` (deferred delete); freeing 224 KB in `dtor` allowed `Default+ABKT` to allocate first and smash `.bss`/`MSP` (`0x2007FCE0`). | Register `wxa_live_page_on_pause` synchronously at `[obj + 0x2C]` (`wxa_page_on_pause` @ `0x0802AB58`) to free `g_live_staging` then `g_live_canvas` in LIFO order *before* the next theme constructs. |
+| Master `v1.1.1` `udiv` reset | Sending `outer_w=0` or `outer_h=0` in `IAMT` triggers a hardware divide-by-zero / reset inside stock Master `v1.1.1`. | Always send `outer_w=320, outer_h=173` (keeps `frame_idx == 0`). |
+| Tiny control packets dropped | Merging the 20-byte outer header and 12-byte `op=0x02`/`0x03` payload into the first `0xE1` packet broke commit reliability. | Always isolate the 20-byte outer header in the first `0xE1` packet (`offset=0, len=20`), then send `inner` starting at `offset=20`. |
+| Unchecked stock `lzo1x_decompress` | Stock `0x0803FE2C` performs zero bounds checks — malformed payloads can corrupt SRAM or HardFault. | Always run strict `lzo1x_validate()` (exact `0x11 0x00 0x00` EOF + bounds checks) first, and enforce `align4(12 + comp_len) + w*h*2 <= 114,688` for partial rects. |
+| Theme `5` reverting to `Default` | Stock `wxa_set_theme_palette` resets `theme_id > 4` back to `0`. | `0x0802AADC` is patched to `nop` (`00bf`) and `0x080317D6` is bumped to `5` so both menu selection and the hardware theme button preserve `Live`. |
+| AT32F435 FAP lock | Disabling FAP over SWD triggers an automatic 1 MB internal flash mass-erase, destroying the unextracted 32 KB vendor bootloader. | **Never disable FAP via SWD.** Flash via `cfg.qwertykeys.com` / `UART 0x60` OTA only. |
+| `USART3` RX ring overflow | Stock `USART3` RX ring has only 3 usable slots (`mod 4`). | In Unicorn tests, feed UART chunks through `emu.pump_uart()` rather than flooding the ring in one shot. |
+| Windows Unicorn 2.1.4 teardown noise | Prints a `faulthandler` `Windows fatal exception: access violation` trace during `mem_map`/`emu_start` or teardown. | Harmless on Windows Unicorn 2.1.4 as long as `pytest` passes with exit code `0`. |
+
+See also: **[CUSTOM_THEMES_AND_APPS.md](CUSTOM_THEMES_AND_APPS.md)** (if risking a custom on-device Theme/App), **[CONTRIBUTING.md](../CONTRIBUTING.md)**, and **[`qk80mk2/FIRMWARE.md`](https://github.com/Zephyr73/qk80mk2/blob/main/FIRMWARE.md)**.
