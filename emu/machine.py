@@ -29,9 +29,10 @@ from unicorn.arm_const import (
 
 from .memory import (
     APP_FLASH_BASE,
-    DEFAULT_STOCK_PLC_BIN,
     MemoryMap,
     SafetyTrapError,
+    load_plc_firmware_file,
+    resolve_stock_plc_bytes,
 )
 from .peripherals import LCD_HEIGHT, LCD_WIDTH, Peripherals
 
@@ -119,8 +120,10 @@ class QK80PLCEmulator:
         route_faults_to_vector: bool = False,
     ) -> None:
         if fw_bytes is None:
-            path = Path(fw_path) if fw_path else DEFAULT_STOCK_PLC_BIN
-            fw_bytes = path.read_bytes()
+            if fw_path is None:
+                fw_bytes = resolve_stock_plc_bytes()
+            else:
+                fw_bytes = load_plc_firmware_file(fw_path)
         self.fw_bytes = fw_bytes
 
         self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)

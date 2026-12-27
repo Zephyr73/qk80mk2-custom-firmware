@@ -17,10 +17,12 @@ import sys
 from pathlib import Path
 
 # Constants verified from QK80 MK2 v1.1.1
-STOCK_PLC_BIN = Path(
-    r"d:\Programming\Projects\Keyboard\firmware"
-    r"\qk80mk2_plc_v1.1.1_20250321_da133fbf-967c-4407-8a54-a547f1b00074_0x08008000.bin"
-)
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from emu.memory import resolve_stock_plc_bytes  # noqa: E402
+
 APP_FLASH_BASE = 0x08008000
 CUSTOM_FLASH_BASE = 0x080B6800
 HARD_MAX_IMAGE_SIZE = 0xF6800  # 1,009,664 B (leaves 3x2KB eeconfig @ 0x080FE800 intact)
@@ -32,7 +34,6 @@ UF2_FLAG_FAMILYID_PRESENT = 0x00002000
 PLC_FAMILY_ID = 0x514B4D50
 UF2_PAYLOAD_SIZE = 256
 
-ROOT = Path(__file__).resolve().parent.parent
 FW_SRC = ROOT / "firmware_src"
 BUILD_DIR = ROOT / "build"
 
@@ -245,9 +246,9 @@ def audit_diff(
     return diffs
 
 
-def build_live_firmware(*, verbose: bool = True) -> tuple[Path, Path]:
+def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool = True) -> tuple[Path, Path]:
     tc = find_toolchain()
-    stock = STOCK_PLC_BIN.read_bytes()
+    stock = resolve_stock_plc_bytes(stock_path)
     payload, syms = compile_custom_payload(tc)
 
     required_syms = [
@@ -339,10 +340,10 @@ def build_live_firmware(*, verbose: bool = True) -> tuple[Path, Path]:
     return out_bin, out_uf2
 
 
-def build_smoke_1byte(*, verbose: bool = True) -> tuple[Path, Path]:
+def build_smoke_1byte(*, stock_path: Path | str | None = None, verbose: bool = True) -> tuple[Path, Path]:
     """Build Phase 4 1-byte smoke-test UF2: 'Flappy Bird' -> 'Flappy Birb' @ 0x08049480."""
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    stock = STOCK_PLC_BIN.read_bytes()
+    stock = resolve_stock_plc_bytes(stock_path)
     str_addr = 0x08049480
     off = str_addr - APP_FLASH_BASE
     assert stock[off:off + 11] == b"Flappy Bird", f"Unexpected string at 0x{str_addr:08X}"
@@ -372,11 +373,17 @@ def build_smoke_1byte(*, verbose: bool = True) -> tuple[Path, Path]:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build & audit custom QK80 MK2 PLC UF2")
     ap.add_argument("--smoke-1byte", action="store_true", help="Build 1-byte Phase 4 smoke-test UF2")
+    ap.add_argument(
+        "--stock",
+        type=Path,
+        default=None,
+        help="Path to official stock QK80 MK2 v1.1.1 PLC .uf2 or .bin (defaults to firmware/ or $QK80_STOCK_PLC)",
+    )
     args = ap.parse_args()
     if args.smoke_1byte:
-        build_smoke_1byte()
+        build_smoke_1byte(stock_path=args.stock)
     else:
-        build_live_firmware()
+        build_live_firmware(stock_path=args.stock)
 
 
 if __name__ == "__main__":

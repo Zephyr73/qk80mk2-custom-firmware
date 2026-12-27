@@ -1,7 +1,10 @@
 [project]
 name = "qk80mk2-custom-firmware"
-version = "0.1.0"
-description = "QK80 MK2 AT32F435 custom PLC firmware, Unicorn emulator, and live streaming engine"
+version = "1.0.0"
+description = "QK80 MK2 AT32F435 custom PLC firmware ('Live' display theme), Unicorn emulator, and live streaming SDK"
+readme = "README.md"
+license = {text = "PolyForm-Noncommercial-1.0.0"}
+authors = [{name = "Zephyr73"}]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "unicorn>=2.1.0",
@@ -15,6 +18,10 @@ dev = [
 ]
 hardware = [
     "pyserial>=3.5",
+]
+all = [
+    "pyserial>=3.5",
+    "pytest>=8.0.0",
 ]
 
 [tool.setuptools.packages.find]

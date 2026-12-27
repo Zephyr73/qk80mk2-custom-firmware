@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import struct
 from pathlib import Path
 from unicorn import (
     UC_HOOK_MEM_READ_UNMAPPED,
@@ -35,10 +37,113 @@ OPTION_BYTES_SIZE = 0x1000  # 4 KB
 SRAM_BASE = 0x20000000
 SRAM_SIZE = 0x80000  # 512 KB (0x20000000..0x2007FFFF)
 
-DEFAULT_STOCK_PLC_BIN = Path(
-    r"d:\Programming\Projects\Keyboard\firmware"
-    r"\qk80mk2_plc_v1.1.1_20250321_da133fbf-967c-4407-8a54-a547f1b00074_0x08008000.bin"
-)
+PLC_UF2_FAMILY_ID = 0x514B4D50
+UF2_MAGIC_START0 = 0x0A324655
+UF2_MAGIC_START1 = 0x9E5D5157
+UF2_MAGIC_END = 0x0AB16F30
+UF2_FLAG_FAMILYID_PRESENT = 0x00002000
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def unpack_uf2_to_bin(
+    uf2_bytes: bytes,
+    *,
+    expected_base: int = APP_FLASH_BASE,
+    expected_family: int = PLC_UF2_FAMILY_ID,
+) -> bytes:
+    """Extract a contiguous raw application binary from a standard Microsoft UF2 file."""
+    if len(uf2_bytes) == 0 or len(uf2_bytes) % 512 != 0:
+        raise ValueError(f"Invalid UF2 length: {len(uf2_bytes)} (must be non-empty multiple of 512)")
+
+    num_blocks = len(uf2_bytes) // 512
+    chunks: dict[int, bytes] = {}
+    min_addr: int | None = None
+    max_end = 0
+
+    for i in range(num_blocks):
+        blk = uf2_bytes[i * 512 : (i + 1) * 512]
+        m0, m1, flags, addr, psz, _bno, _nblk, fid = struct.unpack_from("<IIIIIIII", blk, 0)
+        mend = struct.unpack_from("<I", blk, 508)[0]
+        if m0 != UF2_MAGIC_START0 or m1 != UF2_MAGIC_START1 or mend != UF2_MAGIC_END:
+            raise ValueError(f"UF2 block {i} has invalid magic values")
+        if (flags & UF2_FLAG_FAMILYID_PRESENT) and fid != expected_family:
+            raise ValueError(
+                f"UF2 block {i} has unexpected familyID 0x{fid:08X} (expected 0x{expected_family:08X})"
+            )
+        if psz == 0 or psz > 476:
+            raise ValueError(f"UF2 block {i} has invalid payloadSize {psz}")
+        chunks[addr] = blk[32 : 32 + psz]
+        if min_addr is None or addr < min_addr:
+            min_addr = addr
+        if addr + psz > max_end:
+            max_end = addr + psz
+
+    if min_addr != expected_base:
+        raise ValueError(
+            f"UF2 base address mismatch: 0x{min_addr or 0:08X} (expected 0x{expected_base:08X})"
+        )
+
+    out = bytearray(b"\xFF" * (max_end - expected_base))
+    for addr, payload in chunks.items():
+        off = addr - expected_base
+        out[off : off + len(payload)] = payload
+    return bytes(out)
+
+
+def load_plc_firmware_file(path: Path | str) -> bytes:
+    """Load PLC firmware bytes from either a raw .bin or a standard .uf2 file."""
+    p = Path(path)
+    raw = p.read_bytes()
+    if p.suffix.lower() == ".uf2" or (len(raw) >= 8 and raw[:4] == b"UF2\n"):
+        return unpack_uf2_to_bin(raw)
+    return raw
+
+
+def find_stock_plc_path(explicit_path: Path | str | None = None) -> Path:
+    """Locate the official stock QK80 MK2 v1.1.1 PLC .bin or .uf2 file portably."""
+    if explicit_path is not None:
+        p = Path(explicit_path)
+        if not p.exists():
+            raise FileNotFoundError(f"Specified stock PLC firmware not found: {p}")
+        return p
+
+    env_path = os.environ.get("QK80_STOCK_PLC")
+    if env_path:
+        p = Path(env_path)
+        if not p.exists():
+            raise FileNotFoundError(f"QK80_STOCK_PLC points to a missing file: {p}")
+        return p
+
+    search_dirs = (
+        REPO_ROOT / "firmware",
+        REPO_ROOT.parent / "Keyboard" / "firmware",
+    )
+    patterns = (
+        "*plc*v1.1.1*.bin",
+        "*plc*v1.1.1*.uf2",
+        "*plc*.bin",
+        "*plc*.uf2",
+    )
+    for d in search_dirs:
+        if not d.is_dir():
+            continue
+        for pat in patterns:
+            matches = sorted(d.glob(pat))
+            if matches:
+                return matches[0]
+
+    raise FileNotFoundError(
+        "Could not locate the stock QK80 MK2 v1.1.1 PLC firmware (.uf2 or .bin).\n"
+        "Download the official qk80mk2_plc_v1.1.1*.uf2 from Qwertykeys and place it in:\n"
+        f"  {REPO_ROOT / 'firmware'}\n"
+        "Or pass --stock <path> / set the QK80_STOCK_PLC environment variable."
+    )
+
+
+def resolve_stock_plc_bytes(explicit_path: Path | str | None = None) -> bytes:
+    """Locate and return raw application bytes for the stock QK80 MK2 v1.1.1 PLC image."""
+    return load_plc_firmware_file(find_stock_plc_path(explicit_path))
 
 
 class SafetyTrapError(RuntimeError):
