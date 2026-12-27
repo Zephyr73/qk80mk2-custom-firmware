@@ -1,7 +1,7 @@
 [project]
 name = "qk80mk2-custom-firmware"
 version = "1.0.0"
-description = "QK80 MK2 AT32F435 custom PLC firmware ('Live' display theme), Unicorn emulator, and live streaming SDK"
+description = "QK80 MK2 AT32F435 custom PLC firmware ('Live' display theme), Unicorn emulator, and IAMT protocol reference"
 readme = "README.md"
 license = {text = "PolyForm-Noncommercial-1.0.0"}
 authors = [{name = "Zephyr73"}]

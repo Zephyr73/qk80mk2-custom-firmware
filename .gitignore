@@ -17,6 +17,3 @@ __pycache__/
 *.nand
 *.qspi
 scratch/
-
-# Temporary excluded plugin prototypes (will move to separate GUI repo)
-local_plugins/

@@ -1,65 +1,59 @@
-# AGENTS.md — AI Coding Agent Instructions
+# AGENTS.md — QK80 MK2 Live Display Custom Firmware
 
-This repository contains the **QK80 MK2 `"Live"` theme custom PLC firmware** (`AT32F435`), Unicorn emulator, and Python streaming SDK (`live/`).
+Machine-actionable specification for AI coding agents modifying, auditing, or debugging this **firmware-only** repository.
 
-Read only the section matching your task.
+## 1. Repository Scope
+- **This repository is firmware, Unicorn emulator, and Gate 1–3 verification tests only** (`firmware_src/`, `tools/build_uf2.py`, `emu/`, `tests/`, `docs/DEVELOPMENT.md`, `docs/PROTOCOL.md`, plus `live/` kept solely as the canonical protocol reference for Gate 3 tests).
+- **Do NOT add plugins, GUI apps, or plugin-specific dependencies (e.g. `winrt-*`) here.** All plugins and plugin authoring guides live in the companion repository:
+  - `https://github.com/Zephyr73/qk80mk2-plugins`
+- License: **PolyForm Noncommercial License 1.0.0** (`Required Notice: Copyright (c) 2025-2026 Zephyr73`).
+- Never commit personal absolute paths or secrets.
 
----
+## 2. Non-Negotiable Hardware Safety Rules
+- **Master MCU (`nRF52840`) stays 100% stock.** All changes target only the PLC `AT32F435` firmware (`v1.1.1` base).
+- **Never touch:**
+  - Bootloader: `0x08000000..0x08007FFF`
+  - Option Bytes / USD (FAP): `0x1FFFC000`
+  - Wear-leveled `eeconfig`: `0x080FE800..0x080FFFFF`
+- **Hard flash image size limit:** `<= 0xF6800` (`1,009,664 B`).
+- **Never commit** `*.uf2`, `*.bin`, `*.elf`, `*.hex`, `*.map`, `firmware/`, `build/`, `.venv/`, or `scratch/`.
+- **Strict binary diff whitelist:** every modified byte below `0x080B6800` must remain explicitly whitelisted and verified against stock `v1.1.1` in `tools/build_uf2.py` (currently **36 bytes** across 15 ranges).
+- **Keep `SIZEOF(.data) == 0`:** custom static state lives strictly in `.bss` (`0x2007A000`, zeroed by `hook_early_boot_wdt()`).
+- **Preserve all 3 rescue parachutes** in `firmware_src/rescue.c`:
+  1. Stackless `fault_to_bootloader()` on `HardFault`/`MemManage`/`BusFault`/`UsageFault`.
+  2. 4 s Independent Watchdog (`WDT`) + 3-strike boot-loop counter (`ERTC->BPR6`).
+  3. Early rescue key combo (`Esc + Backspace + Space` during the first 3 s of boot).
+- **Preserve synchronous teardown:** keep `wxa_live_page_on_pause` registered at `[obj + 0x2C]` so `g_live_staging` and `g_live_canvas` free in LIFO order *before* the next theme allocates (avoids `Live → Default+ABKT` heap collision past `0x2007FCE0`).
+- **Preserve strict LZO1X validation:** never invoke stock `lzo1x_decompress` (`0x0803FE2C`) without running `lzo1x_validate()` first, and always enforce the partial-rect staging budget `align4(12 + comp_len) + w*h*2 <= 114,688`.
+- **Keep `UART 0x60` and stock themes `1..4` untouched.**
 
-## A. Building Plugins or Host Apps (Most Common)
+## 3. Key Files
+- `firmware_src/linker.ld` — `live_ext` at `0x080B6800` (288 KB), `.bss` at `0x2007A000` (4 KB), `ASSERT(SIZEOF(.data) == 0)`.
+- `firmware_src/stock_syms.h` — verified `v1.1.1` ROM/RAM symbols (`lv_color_make` is 24-bit BGR!).
+- `firmware_src/rescue.c` — fault parachute, `WDT`, `BPR6` strike counter, rescue chord, superloop tick.
+- `firmware_src/live_proto.c` — UART `0x50..0x54` hook for `type == 0x80` (`IAMT`), table CRC-16, `lzo1x_validate()`, opcodes `0x00..0x04`.
+- `firmware_src/live_page.c` — `wxa_live_page_class`, pure-black big-clock screensaver (`STOCK_FONT_47` + `STOCK_FONT_16`), synchronous `on_pause`, theme menu/button hooks.
+- `tools/build_uf2.py` — compiler driver, 36-byte patch auditor, UF2 packer, `--smoke-1byte` generator.
+- `emu/` — Unicorn AT32F435 emulator, QSPI/LCD/WDT/ERTC stubs, tkinter viewer (`python -m emu.viewer`).
+- `tests/` — Gate 1 (stock calibration), Gate 2 (Live firmware, parachutes, fuzz, theme button w/ ABKT), Gate 3 (bit-exact LZO1X + 30-min soak).
+- `docs/DEVELOPMENT.md` — architecture, memory map, patch table, rescue parachutes.
+- `docs/PROTOCOL.md` — canonical `IAMT` wire protocol spec.
 
-You do **not** need to modify or reflash the firmware. The `"Live"` theme is a generic 320×172 RGB565 framebuffer server over USB CDC.
-
-### Canonical references
-- Full SDK & language-agnostic wire spec: [`docs/PLUGIN_GUIDE.md`](docs/PLUGIN_GUIDE.md)
-- Working minimal example: [`examples/hello_live.py`](examples/hello_live.py)
-- Python SDK package: [`live/`](live/__init__.py) (`LiveCanvas`, `CDCTransport`, `EmulatorTransport`, `lzo1x_compress`)
-
-### Non-negotiable protocol invariants (do NOT violate)
-1. **Target device:** `VID 0x514B`, `PID 0x4D02`, USB CDC serial (`115200 8N1`, 64-byte zero-padded packets). Close `cfg.qwertykeys.com` before opening the port.
-2. **Outer 20-byte `IAMT` header (`<4sHHIHHHH`):**
-   - `magic = b"IAMT"`, `hdr[4:6] = 20`, `hdr[6:8] = 20`, `total_size = 20 + len(inner)`
-   - **`outer_w = 320`, `outer_h = 173` — NEVER `0`** (stock Master `v1.1.1` executes `udiv` by `w * h * 2`).
-   - `hdr[16:18] = comp_len` (for `op=0x01`) or `len(payload)` (for `op=0x04`), else `0`.
-   - `hdr[18:20] = 0`.
-3. **CRITICAL `0xE1` quirk:** Always send the **first `0xE1` packet** with **only the 20-byte outer header** (`off=0, len=20`), then send `inner` starting at `off=20` in chunks `<= 56` bytes (`offset` is **BE32**). Respect `resp[22]` flow-control echo and send `0xE2` on abort.
-4. **Inner 12-byte header (`<HHHHBBH`):** `(x, y, w, h, op, seq, crc16)` — CRC-16/CCITT-FALSE (poly `0x1021`, init `0xFFFF`, check `"123456789" -> 0x29B1`) over bytes `[0..9] + payload`.
-5. **Opcodes:** `0x00` raw RGB565 LE, `0x01` strict LZO1X (must end with exact `0x11 0x00 0x00` and exact `w*h*2` output), `0x02` disconnect (shows big-clock screensaver), `0x03` heartbeat, `0x04` standby config (`u16_le timeout_s` `1..3600` + ASCII `<= 62 B`).
-6. **Staging buffer limit:** `114,688 B` (`112 KB`). For partial `op=0x01` rects (`w < 320`), enforce `align4(12 + comp_len) + w*h*2 <= 114,688` (otherwise widen to `x=0, w=320` or use `op=0x00`).
-7. **Pixel format:** 320×172 row-major little-endian RGB565 with truncation (`r>>3`, `g>>2`, `b>>3`).
-8. **Hygiene:** Diff dirty rects, send `op=0x03` every `~4 s` when idle/paused (default timeout is `10 s`), send `op=0x02` on exit, cap animation at `4–15 FPS` so Master typing latency stays unaffected.
-9. **Test with zero hardware first** via `EmulatorTransport(emu)` before opening USB.
-
-### Python plugin boilerplate
-```python
-from live import CDCTransport, LiveCanvas
-
-with CDCTransport() as transport:
-    with LiveCanvas(transport) as canvas:
-        canvas.set_standby("Plugin paused", timeout_s=10)
-        canvas.push(pil_image_320x172)
-```
-
----
-
-## B. Modifying or Debugging Firmware
-
-Read [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) first.
-
-### Hard safety rules (NEVER violate)
-1. **Master MCU (`nRF52840`) stays 100% stock.** Never generate or flash Master patches.
-2. **Never write `0x08000000..0x08007FFF` (bootloader), `0x1FFFC000` (Option Bytes/FAP), or `0x080FE800..0x080FFFFF` (`eeconfig`).** Never recommend disabling FAP via SWD (triggers automatic 1 MB mass-erase destroying the bootloader).
-3. **Hard PLC image size limit:** `<= 0xF6800` (`1,009,664 B`).
-4. **Never commit vendor or generated binaries** (`*.uf2`, `*.bin`, `*.elf`, `*.hex`, `*.map`, `firmware/`, `build/`, `scratch/`, `local_plugins/`).
-5. **Preserve all 3 rescue parachutes** (`fault_to_bootloader` vectors 3..6, 4 s `WDT` + 3-strike `BPR6`, `Esc+Bksp+Space` early combo) and the synchronous `[obj + 0x2C]` `wxa_live_page_on_pause` LIFO free callback.
-6. **Note on colors:** QK80 MK2 LVGL uses **24-bit BGR** (`lv_color_make(r, g, b)` = `b | g<<8 | r<<16`), NOT RGB.
-7. **Always verify in Unicorn before touching physical hardware.**
-
-### Commands (Windows PowerShell — use `;`, not `&&`)
+## 4. Build, Emulate & Verify Commands
+*(Shell note on Windows: PowerShell 5.1 does not support `&&` — use `;`.)*
 ```powershell
-.venv\Scripts\python.exe tools/build_uf2.py              # Build & audit 36-byte stock whitelist
-.venv\Scripts\python.exe tools/build_uf2.py --smoke-1byte
+# Build & audit patched UF2
+.venv\Scripts\python.exe tools/build_uf2.py
+
+# Interactive emulator viewer
 .venv\Scripts\python.exe -m emu.viewer build/qk80mk2_plc_live.bin
-.venv\Scripts\python.exe -m pytest -v -s                 # All 19 Gate 1–3 tests
+
+# Targeted fast sanity check (Gate 1-3)
+.venv\Scripts\python.exe -m pytest -k "uart_0x60 or fresh_boot or cdc_wire_framing" -v
+
+# Full 19-test Gate 1-3 regression + soak suite (~9 min)
+.venv\Scripts\python.exe -m pytest -v -s
 ```
-*(Ignore harmless Unicorn 2.1.4 Windows `faulthandler` `access violation` traces as long as pytest reports `19 passed` and exit code `0`.)*
+Any firmware change under `firmware_src/` or `tools/build_uf2.py` must pass both `tools/build_uf2.py` (0 unexpected stock diffs) and the full `pytest -v -s` suite before flashing to hardware.
+
+*(Note: on Windows with Unicorn 2.1.4, a harmless `faulthandler` trace may print during process teardown while pytest still exits `0`.)*

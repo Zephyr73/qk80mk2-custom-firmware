@@ -1,8 +1,10 @@
 # QK80 MK2 — Live Display Custom Firmware
 
-Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD microcontroller (Artery `AT32F435`), paired with a full Unicorn Cortex-M4 emulator, automated safety/regression test suite, and a lightweight Python live-streaming SDK.
+Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD microcontroller (Artery `AT32F435`), paired with a full Unicorn Cortex-M4 emulator and automated Gate 1–3 safety/regression test suite.
 
-> **One flash, endless plugins.** This firmware turns the `"Live"` theme into a generic **320×172 RGB565 live display receiver** over USB — like an AIO cooler screen. Build music players, Steam game trackers, weather widgets, volume mixers, system monitors, or Tamagotchis in any language (Python, Rust, C#, Electron, Tauri, Go) without ever reflashing the keyboard again.
+> **Firmware only — no plugins are included in this repository.** This firmware turns `"Live"` into a generic **320×172 RGB565 SRAM display receiver** over USB — like an AIO cooler screen. For ready-made plugins, the standalone Python plugin SDK/runner, and complete plugin authoring & debugging docs, visit the companion repository:
+>
+> **[QK80 MK2 Live Display Plugins (`qk80mk2-plugins`)](https://github.com/Zephyr73/qk80mk2-plugins)**
 
 ---
 
@@ -33,8 +35,8 @@ Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD micro
 
 ### 2. Set up the environment
 ```powershell
-git clone <your-repo-url>
-cd <repo-dir>
+git clone https://github.com/Zephyr73/qk80mk2-custom-firmware.git
+cd qk80mk2-custom-firmware
 uv sync --extra all
 ```
 *(Or with plain `pip`: `python -m venv .venv` and `.venv\Scripts\pip install -e ".[all]"`.)*
@@ -57,54 +59,26 @@ The builder compiles `firmware_src/`, verifies every single modified byte in sto
    ```
    Flash `build/qk80mk2_plc_smoke_1byte.uf2` via `cfg.qwertykeys.com` → verify `"Flappy Birb"` in **Apps** → flash stock `v1.1.1` back to prove clean round-trip recovery.
 2. Flash `build/qk80mk2_plc_live.uf2` via `cfg.qwertykeys.com` (direct USB port, do not unplug).
-3. On the keyboard: open **Themes → Live** (or press the hardware theme-switching button until you see the big clock screensaver).
-4. Close `cfg.qwertykeys.com` (it holds the USB CDC serial port) and test streaming:
-   ```powershell
-   .venv\Scripts\python.exe examples/hello_live.py --usb --seconds 15
-   ```
+3. On the keyboard: open **Themes → Live** (or press the hardware theme-switching button until you see the big-clock screensaver).
+4. Close `cfg.qwertykeys.com` (it holds the USB CDC serial port) and stream a plugin from the companion **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)** repository.
 
 ### Reverting to Official Firmware
 Flash the official QK80 MK2 PLC `v1.1.1` (or newer) `.uf2` via `cfg.qwertykeys.com`. Master MCU, bootloader, Option Bytes, `eeconfig`, and QSPI media are completely unaffected — even if `Live` (`theme_id = 5`) was selected when reverting, stock firmware automatically falls back to `Default`.
 
 ---
 
-## Building Plugins (Python & Other Languages)
+## Plugins & Companion Software
 
-This repository is the **firmware + streaming SDK entrypoint**. Put your full desktop GUI, plugin host, and widgets in a separate project!
+This repository is strictly for **building, testing, and debugging the firmware**. All plugins, the standalone streaming SDK, and plugin development docs live in the separate plugins repository:
 
-### Minimal Python example
-```python
-from PIL import Image, ImageDraw
-from live import CDCTransport, LiveCanvas
-
-img = Image.new("RGB", (320, 172), (10, 11, 13))
-ImageDraw.Draw(img).text((24, 72), "HELLO QK80 MK2", fill=(255, 255, 255))
-
-with CDCTransport() as transport:          # auto-detects VID 0x514B / PID 0x4D02
-    with LiveCanvas(transport) as canvas:  # auto-sends op=0x02 disconnect on exit
-        canvas.set_standby("App paused", timeout_s=10)
-        canvas.push(img)
-```
-
-Try the included reference script (supports `--save`, `--emu`, and `--usb`):
-```powershell
-.venv\Scripts\python.exe examples/hello_live.py --emu --save scratch/hello.png
-.venv\Scripts\python.exe examples/hello_live.py --usb --seconds 0
-```
-
-### Complete guides
-- **[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)** — Full Python SDK reference + **language-agnostic `IAMT` wire protocol spec** (exact USB CDC `0xE0`/`0xE1`/`0xE2` framing, Master `v1.1.1` quirks, CRC-16, LZO1X grammar, opcodes `0x00..0x04`, performance tips, troubleshooting).
-- **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** — Firmware memory map, all 36 whitelisted stock patch bytes, rescue parachutes, heap management, and Unicorn emulator debugging guide.
-- **AI coding agent guides** (for building plugins or editing firmware with AI harnesses):
-  - [AGENTS.md](AGENTS.md) — Universal spec (Antigravity, Codex, Cursor, Windsurf, Amp, Jules, etc.)
-  - [CLAUDE.md](CLAUDE.md) — Claude Code entrypoint
-  - [.github/copilot-instructions.md](.github/copilot-instructions.md) — GitHub Copilot entrypoint
+- **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)** — ready-made plugins (including the Windows SMTC Music Player and minimal starter plugin), `LivePlugin` host runner, plugin authoring guide, plugin debugging guide, and plugin-focused AI coding agent guides.
+- **[docs/PROTOCOL.md](docs/PROTOCOL.md)** — canonical firmware-side `IAMT` wire protocol specification (for anyone writing a custom client in Rust, C#, TypeScript, Go, or C++).
 
 ---
 
 ## Emulator & Test Suite
 
-Test firmware changes and plugins with **zero physical hardware risk** using the built-in Unicorn AT32F435 emulator:
+Test firmware changes with **zero physical hardware risk** using the built-in Unicorn AT32F435 emulator:
 
 ```powershell
 # Interactive 320×172 tkinter preview (stock v1.1.1 or custom Live firmware)
@@ -118,16 +92,26 @@ Viewer shortcuts: `Enter`/`m` (Menu/Confirm), `Esc` (Back), Arrow keys (Navigate
 
 ---
 
+## Documentation & AI Agent Guides
+
+- **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** — Firmware memory map, all 36 whitelisted stock patch bytes, rescue parachutes, heap management, and Unicorn emulator debugging guide.
+- **[docs/PROTOCOL.md](docs/PROTOCOL.md)** — Canonical `IAMT` wire protocol specification implemented by `firmware_src/live_proto.c`.
+- **AI coding agent instructions** (firmware-only):
+  - [AGENTS.md](AGENTS.md) — Universal firmware spec (Antigravity, Codex, Cursor, Windsurf, Amp, Jules, etc.)
+  - [CLAUDE.md](CLAUDE.md) — Claude Code entrypoint
+  - [.github/copilot-instructions.md](.github/copilot-instructions.md) — GitHub Copilot entrypoint
+
+---
+
 ## Repository Layout
 
 ```text
 firmware_src/      C/Thumb-2 custom PLC extension linked at 0x080B6800 (4 files + linker.ld)
 tools/build_uf2.py Compiles, audits 36-byte stock patch whitelist, and packs Microsoft UF2
-live/              Pure-Python streaming SDK (LiveCanvas, LZO1X encoder, CDC/Emulator transports)
 emu/               Unicorn AT32F435 emulator, QSPI/LCD/WDT/ERTC stubs, tkinter viewer
-examples/          Minimal tracked reference plugin (hello_live.py)
+live/              Minimal IAMT protocol reference implementation used by Gate 3 tests
 tests/             Automated Gate 1–3 regression, fuzz, and 30-min soak suites (19 tests)
-docs/              PLUGIN_GUIDE.md and DEVELOPMENT.md
+docs/              DEVELOPMENT.md and PROTOCOL.md
 ```
 
 ---
