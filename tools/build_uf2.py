@@ -48,6 +48,8 @@ EXPECTED_STOCK_BYTES: dict[int, tuple[bytes, str]] = {
     0x080312A4: (bytes.fromhex("04"), "Themes menu clamp movhs 4 -> 5"),
     0x080312F8: (bytes.fromhex("fff7f0fb"), "bl 0x08030ADC -> bl hook_themes_menu_finish"),
     0x08030C4C: (bytes.fromhex("e9f76efe"), "bl 0x0801A92C -> bl hook_theme_create_obj"),
+    0x08030922: (bytes.fromhex("faf763f8"), "bl 0x0802A9EC -> bl hook_menu_set_theme"),
+    0x08030A94: (bytes.fromhex("fff792ff"), "bl 0x080309BC -> bl hook_app_create"),
     0x0802AADC: (bytes.fromhex("1a70"), "keep current_theme_id (5) in wxa_set_theme_palette default branch"),
     0x080317D6: (bytes.fromhex("04"), "Hardware theme button max 4 -> 5"),
 }
@@ -190,6 +192,8 @@ def compile_custom_payload(tc: dict[str, Path]) -> tuple[bytes, dict[str, int]]:
         "-Wl,-u,hook_uart_5x_trampoline",
         "-Wl,-u,hook_themes_menu_finish",
         "-Wl,-u,hook_theme_create_obj",
+        "-Wl,-u,hook_menu_set_theme",
+        "-Wl,-u,hook_app_create",
         f"-Wl,-Map={map_path}",
         *[str(f) for f in c_files],
         "-o",
@@ -258,6 +262,8 @@ def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool =
         "hook_uart_5x_trampoline",
         "hook_themes_menu_finish",
         "hook_theme_create_obj",
+        "hook_menu_set_theme",
+        "hook_app_create",
         "wxa_live_page_class",
         "__custom_bss_start",
         "__custom_bss_end",
@@ -303,6 +309,8 @@ def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool =
     write_patch(0x080312A4, bytes([5]))
     write_patch(0x080312F8, encode_thumb_branch(0x080312F8, syms["hook_themes_menu_finish"], link=True))
     write_patch(0x08030C4C, encode_thumb_branch(0x08030C4C, syms["hook_theme_create_obj"], link=True))
+    write_patch(0x08030922, encode_thumb_branch(0x08030922, syms["hook_menu_set_theme"], link=True))
+    write_patch(0x08030A94, encode_thumb_branch(0x08030A94, syms["hook_app_create"], link=True))
     write_patch(0x0802AADC, bytes.fromhex("00bf"))  # nop: preserve current_theme_id == 5
     write_patch(0x080317D6, bytes([5]))  # hardware theme button cycles 1..5 -> 1
 

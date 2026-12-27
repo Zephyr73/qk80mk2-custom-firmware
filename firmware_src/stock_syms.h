@@ -119,10 +119,13 @@ typedef struct {
 #define wxa_obj_set_fullscreen  THUMB_FN(void (*)(void *), 0x08030214u)
 #define wxa_prepare_img_draw_dsc THUMB_FN(int (*)(void *, const wxa_img_dsc_t *), 0x08030F54u)
 #define wxa_menu_add_item       THUMB_FN(uint8_t *(*)(void *, uint32_t), 0x08030ADCu)
+#define wxa_set_theme_palette   THUMB_FN(void (*)(uint8_t), 0x0802A9ECu)
+#define stock_wxa_app_create    THUMB_FN(int (*)(void *, uint32_t, void **, uint32_t), 0x080309BCu)
 
 /* Cross-module interfaces inside firmware_src */
 void fault_to_bootloader(void) __attribute__((naked, noreturn, section(".text.fault_to_bootloader")));
 void live_state_init(void);
+void live_buffers_release(void);
 void live_page_tick(uint32_t now_ms);
 int  live_uart_intercept(const uint8_t *pkt);
 
@@ -138,6 +141,7 @@ extern uint32_t  g_live_timeout_ms;
 extern uint32_t  g_live_last_pkt_ms;
 extern uint32_t  g_live_last_clock_sec;
 extern uint8_t   g_live_stream_active;
+extern uint8_t   g_live_canvas_valid;
 extern uint8_t   g_live_disconnected;
 extern char      g_live_custom_status[64];
 

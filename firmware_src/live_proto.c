@@ -236,16 +236,20 @@ static void blit_rect_to_canvas(uint16_t x, uint16_t y, uint16_t w, uint16_t h, 
 }
 
 static void mark_stream_active(void) {
-    g_live_stream_active = 1u;
+    g_live_canvas_valid = 1u;
     g_live_disconnected = 0u;
     g_live_last_pkt_ms = stock_rtc_get_ms();
-    if (g_live_status_lbl) lv_obj_add_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
-    if (g_live_clock_lbl)  lv_obj_add_flag(g_live_clock_lbl, LV_OBJ_FLAG_HIDDEN);
-    if (g_live_page_obj)   lv_obj_invalidate(g_live_page_obj);
+    if (g_live_page_obj) {
+        g_live_stream_active = 1u;
+        if (g_live_status_lbl) lv_obj_add_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
+        if (g_live_clock_lbl)  lv_obj_add_flag(g_live_clock_lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_invalidate(g_live_page_obj);
+    }
 }
 
 static void enter_standby(uint8_t disconnected) {
     g_live_stream_active = 0u;
+    g_live_canvas_valid = 0u;
     g_live_disconnected = disconnected;
     if (g_live_status_lbl) {
         if (disconnected) {
@@ -350,7 +354,7 @@ static void iamt_commit(void) {
         if (crc != crc_rx) {
             return;
         }
-        if (g_live_stream_active) {
+        if (g_live_stream_active || g_live_canvas_valid) {
             g_live_last_pkt_ms = stock_rtc_get_ms();
         }
     } else if (op == 0x04u) {

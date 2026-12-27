@@ -537,3 +537,138 @@ def test_gate2_hardware_theme_button_with_abkt(live_fw_bytes: bytes) -> None:
     assert tr[1] > 200 and tr[0] < 40 and tr[2] < 40, f"ABKT TR should be Green, got {tr}"
     assert bl[2] > 200 and bl[0] < 40 and bl[1] < 40, f"ABKT BL should be Blue, got {bl}"
     assert br[0] > 200 and br[1] > 200 and br[2] < 40, f"ABKT BR should be Yellow, got {br}"
+
+
+def test_gate2_menu_preserves_live_canvas_and_releases_on_switch(live_fw_bytes: bytes) -> None:
+    """Opening/closing Menu keeps g_live_canvas intact (0 ms restore, no black borders);
+    switching to Default+ABKT or launching Flappy Bird frees buffers synchronously."""
+    from tests.test_gate1_stock import _build_quadrant_abkt
+
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    emu = _boot_live(live_fw_bytes, route_faults=True)
+    emu.send_abkt(_build_quadrant_abkt())
+    emu.run_ms(600, step_ms=100, insns_per_step=400_000)
+
+    # Enter Live theme via hardware theme button (1 -> 2 -> 3 -> 4 -> 5)
+    for _ in range(4):
+        emu.press_key(*KEY_SCR_HOME)
+        emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    assert emu.get_current_theme_id() == 5
+
+    # Stream full 320x172 teal/magenta frame (RGB565 safe distinctive color: #18A0C8)
+    raw_bg = _rgb565_le(0x18, 0xA0, 0xC8) * (LCD_WIDTH * LCD_HEIGHT)
+    emu.send_iamt(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 1, raw_bg))
+    emu.run_ms(200, step_ms=50, insns_per_step=300_000)
+    base_img = emu.get_image()
+    tl0 = base_img.getpixel((4, 4))
+    assert tl0[2] > 170 and tl0[1] > 130 and tl0[0] < 40, f"Initial Live bg wrong: {tl0}"
+
+    # 1. Open Menu (Fn+Enter) and close Menu (Fn+Bksp) 5x WITHOUT resending full frame
+    heaps: list[int] = []
+    for i in range(5):
+        emu.open_menu()
+        emu.run_ms(300, step_ms=100, insns_per_step=300_000)
+        menu_img = emu.get_image()
+        assert _mean_abs_diff(menu_img, base_img) > 5.0, f"Menu did not open on cycle {i}"
+
+        emu.menu_back()
+        emu.run_ms(300, step_ms=100, insns_per_step=300_000)
+        restored = emu.get_image()
+        if i == 0:
+            emu.save_screenshot(SCRATCH / "gate2_menu_restored_live.png")
+
+        for pt in ((4, 4), (315, 4), (4, 167), (315, 167), (160, 86)):
+            px = restored.getpixel(pt)
+            assert px[2] > 170 and px[1] > 130 and px[0] < 40, (
+                f"Cycle {i} pixel {pt} lost after Menu close (black border bug!): {px}"
+            )
+
+        # Send a small partial dirty rect in center -> both rect AND outer borders must look right
+        rect_w, rect_h = 40, 20
+        raw_patch = _rgb565_le(0xE8, 0x30, 0x30) * (rect_w * rect_h)
+        emu.send_iamt(build_iamt_packet(140, 76, rect_w, rect_h, 0x00, 2 + i, raw_patch))
+        emu.run_ms(200, step_ms=50, insns_per_step=300_000)
+        patched = emu.get_image()
+        center = patched.getpixel((160, 86))
+        corner = patched.getpixel((4, 4))
+        assert center[0] > 200 and center[1] < 70, f"Dirty rect failed on cycle {i}: {center}"
+        assert corner[2] > 170 and corner[1] > 130 and corner[0] < 40, f"Border lost after dirty rect: {corner}"
+
+        # Restore full teal background for next cycle's border check
+        emu.send_iamt(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 20 + i, raw_bg))
+        emu.run_ms(200, step_ms=50, insns_per_step=300_000)
+
+        h = _heap_end(emu)
+        heaps.append(h)
+        assert emu.fault_vector_hits == 0
+        assert emu.periph.reset_requested is False
+        assert h < 0x20070000, f"Heap grew across Menu cycle {i}: 0x{h:08X}"
+
+    print("Menu open/close heaps:", [hex(h) for h in heaps])
+    assert max(heaps) - min(heaps) <= 0x200, f"Heap churn/leak across Menu cycles: {[hex(h) for h in heaps]}"
+
+    # 2. Live -> Menu -> Themes -> Default (with ABKT in QSPI!) must free buffers BEFORE Default loads ABKT
+    emu.open_menu()
+    emu.run_ms(300, step_ms=100, insns_per_step=300_000)
+    emu.open_menu()  # Enter Themes submenu (starts at idx 0 = Default when Live entered via SCR_HOME)
+    emu.run_ms(300, step_ms=100, insns_per_step=300_000)
+    emu.open_menu()  # Confirm Default
+    emu.run_ms(800, step_ms=100, insns_per_step=400_000)
+
+    assert emu.get_current_theme_id() == 1, f"Expected Default (1), got {emu.get_current_theme_id()}"
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False
+    assert _heap_end(emu) < 0x20070000, f"Heap surged on Menu Live->Default+ABKT: 0x{_heap_end(emu):08X}"
+    img = emu.get_image()
+    assert img.getpixel((120, 40))[0] > 200 and img.getpixel((120, 40))[1] < 40
+    assert img.getpixel((280, 40))[1] > 200 and img.getpixel((280, 40))[0] < 40
+    assert img.getpixel((40, 130))[2] > 200 and img.getpixel((40, 130))[0] < 40
+    assert img.getpixel((280, 130))[0] > 200 and img.getpixel((280, 130))[1] > 200
+
+    # 3. Switch back to Live -> stream -> Menu -> Apps -> Flappy Bird -> exit cleanly back to Live standby
+    for _ in range(4):
+        emu.press_key(*KEY_SCR_HOME)
+        emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    assert emu.get_current_theme_id() == 5
+    emu.send_iamt(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 30, raw_bg))
+    emu.run_ms(200, step_ms=50, insns_per_step=300_000)
+
+    emu.open_menu()
+    emu.run_ms(300, step_ms=100, insns_per_step=300_000)
+    emu.menu_right()  # Move to Apps icon
+    emu.run_ms(300, step_ms=100, insns_per_step=300_000)
+    emu.open_menu()   # Enter Apps submenu
+    emu.run_ms(300, step_ms=100, insns_per_step=300_000)
+    emu.open_menu()   # Launch Flappy Bird (item 0)
+    emu.run_ms(500, step_ms=100, insns_per_step=300_000)
+
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False
+    assert _heap_end(emu) < 0x20070000, f"Heap surged on Live->Flappy Bird: 0x{_heap_end(emu):08X}"
+
+    # Exit Flappy Bird -> back to Live standby (buffers were freed cleanly on app launch)
+    emu.menu_back()
+    emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    emu.menu_back()
+    emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    emu.menu_back()
+    emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    assert emu.get_current_theme_id() == 5
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False
+    # Corners must now be pure black standby background (NOT old teal frame)
+    standby_px = emu.get_image().getpixel((4, 4))
+    assert standby_px == (0, 0, 0), f"Expected clean black standby after Flappy Bird exit, got {standby_px}"
+
+    # 4. Timeout while Menu is open: stream -> open Menu -> wait 11 s -> close Menu -> clean standby clock
+    emu.send_iamt(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 40, raw_bg))
+    emu.run_ms(200, step_ms=50, insns_per_step=300_000)
+    emu.open_menu()
+    emu.run_ms(300, step_ms=100, insns_per_step=300_000)
+    emu.run_ms(11_000, step_ms=1000, insns_per_step=300_000)
+    emu.menu_back()
+    emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    expired_px = emu.get_image().getpixel((4, 4))
+    assert expired_px == (0, 0, 0), f"Expected standby after Menu timeout, got {expired_px}"
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False

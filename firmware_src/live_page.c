@@ -10,6 +10,7 @@ uint32_t  g_live_timeout_ms;
 uint32_t  g_live_last_pkt_ms;
 uint32_t  g_live_last_clock_sec;
 uint8_t   g_live_stream_active;
+uint8_t   g_live_canvas_valid;
 uint8_t   g_live_disconnected;
 char      g_live_custom_status[64];
 
@@ -55,16 +56,11 @@ static void *create_styled_label(void *parent, const char *text, const void *fon
     return lbl;
 }
 
-/* Synchronous release callback invoked by wxa_page_on_pause() (0x0802AB58)
- * BEFORE lv_obj_del_async() and BEFORE the next theme's constructor runs.
- * Frees staging then canvas (LIFO) so peak SRAM never overlaps Default+ABKT! */
-static void wxa_live_page_on_pause(void *obj) {
-    (void)obj;
-
-    g_live_page_obj      = NULL;
-    g_live_status_lbl    = NULL;
-    g_live_clock_lbl     = NULL;
+/* Release both dynamic SRAM buffers in LIFO order.
+ * Called on theme switch, app launch, or hardware button exit from Live. */
+void live_buffers_release(void) {
     g_live_stream_active = 0u;
+    g_live_canvas_valid  = 0u;
     g_live_disconnected  = 0u;
 
     if (g_live_staging) {
@@ -74,6 +70,25 @@ static void wxa_live_page_on_pause(void *obj) {
     if (g_live_canvas) {
         stock_free(g_live_canvas);
         g_live_canvas = NULL;
+    }
+}
+
+/* Synchronous release callback invoked by wxa_page_on_pause() (0x0802AB58)
+ * BEFORE lv_obj_del_async() and BEFORE the next theme's constructor runs.
+ * Keeps g_live_canvas & g_live_staging intact while browsing the Menu on Live
+ * (CURRENT_THEME_ID == 5) so exiting the Menu restores the full 320x172 stream
+ * in 0 ms with zero heap churn. Frees LIFO immediately when switching away via
+ * hardware theme button (CURRENT_THEME_ID != 5), menu theme picker, or app launch. */
+static void wxa_live_page_on_pause(void *obj) {
+    if (obj && g_live_page_obj == obj) {
+        g_live_page_obj      = NULL;
+        g_live_status_lbl    = NULL;
+        g_live_clock_lbl     = NULL;
+        g_live_stream_active = 0u;
+    }
+
+    if (CURRENT_THEME_ID != LIVE_THEME_ID) {
+        live_buffers_release();
     }
 }
 
@@ -88,27 +103,41 @@ static void wxa_live_page_ctor(const lv_obj_class_t *class_p, void *obj) {
     wxa_obj_set_fullscreen(obj);
 
     g_live_page_obj       = obj;
-    g_live_stream_active  = 0u;
-    g_live_disconnected   = 0u;
-    g_live_last_pkt_ms    = stock_rtc_get_ms();
     g_live_last_clock_sec = 0xFFFFFFFFu;
 
     /* Create clean screensaver standby labels BEFORE allocating the 224 KB buffers so
-     * canvas+staging sit at the top of the heap and return cleanly on pause. */
+     * fresh canvas+staging sit at the top of the heap and return cleanly on release. */
     uint32_t now_sec = (uint32_t)stock_rtc_get_unix_time();
     char clock_buf[9];
     format_hhmmss(now_sec, clock_buf);
     g_live_clock_lbl  = create_styled_label(obj, clock_buf, STOCK_FONT_47, lv_color_make(0xF4, 0xF6, 0xF8), -14);
     g_live_last_clock_sec = now_sec;
 
-    g_live_status_lbl = create_styled_label(obj, g_live_custom_status, STOCK_FONT_16, lv_color_make(0x6E, 0x76, 0x81), 58);
+    const char *status_text = g_live_disconnected ? "Stream disconnected" : g_live_custom_status;
+    g_live_status_lbl = create_styled_label(obj, status_text, STOCK_FONT_16, lv_color_make(0x6E, 0x76, 0x81), 58);
 
     /* Dynamically allocate 110 KB active canvas + 112 KB staging buffer ONLY while Live is active.
-     * Ensures 0 extra RAM usage on stock themes (Default/Code/Meow/Eva). */
-    g_live_canvas  = (uint8_t *)stock_malloc(LIVE_CANVAS_BYTES);
-    g_live_staging = (uint8_t *)stock_malloc(LIVE_STAGING_SIZE);
-    if (g_live_canvas) {
-        stock_memset(g_live_canvas, 0, LIVE_CANVAS_BYTES);
+     * Reuse existing buffers if preserved across Menu open/close. */
+    if (!g_live_canvas) {
+        g_live_canvas = (uint8_t *)stock_malloc(LIVE_CANVAS_BYTES);
+        if (g_live_canvas) {
+            stock_memset(g_live_canvas, 0, LIVE_CANVAS_BYTES);
+        }
+        g_live_canvas_valid = 0u;
+    }
+    if (!g_live_staging) {
+        g_live_staging = (uint8_t *)stock_malloc(LIVE_STAGING_SIZE);
+    }
+
+    if (g_live_canvas && g_live_canvas_valid) {
+        g_live_stream_active = 1u;
+        g_live_disconnected  = 0u;
+        g_live_last_pkt_ms   = stock_rtc_get_ms();
+        if (g_live_status_lbl) lv_obj_add_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
+        if (g_live_clock_lbl)  lv_obj_add_flag(g_live_clock_lbl, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        g_live_stream_active = 0u;
+        g_live_last_pkt_ms   = stock_rtc_get_ms();
     }
 }
 
@@ -173,12 +202,18 @@ static void wxa_live_page_event(const lv_obj_class_t *class_p, void *e) {
 
 void live_page_tick(uint32_t now_ms) {
     if (!g_live_page_obj) {
+        /* Expire preserved stream if the PC stops sending while the Menu is open */
+        if (g_live_canvas_valid && (now_ms - g_live_last_pkt_ms) >= g_live_timeout_ms) {
+            g_live_canvas_valid = 0u;
+            g_live_disconnected = 1u;
+        }
         return;
     }
 
     if (g_live_stream_active) {
         if ((now_ms - g_live_last_pkt_ms) >= g_live_timeout_ms) {
             g_live_stream_active = 0u;
+            g_live_canvas_valid  = 0u;
             g_live_disconnected  = 1u;
             if (g_live_status_lbl) {
                 lv_label_set_text(g_live_status_lbl, "Stream disconnected");
@@ -232,4 +267,22 @@ void *hook_theme_create_obj(const lv_obj_class_t *cls, void *parent) {
         cls = &wxa_live_page_class;
     }
     return lv_obj_class_create_obj(cls, parent);
+}
+
+/* Replaces `bl #0x0802A9EC` at 0x08030922 inside THEM menu selection handler.
+ * Synchronously releases Live SRAM buffers before switching to a stock theme (1..4). */
+void hook_menu_set_theme(uint8_t theme_id) {
+    if (theme_id != LIVE_THEME_ID) {
+        live_buffers_release();
+    }
+    wxa_set_theme_palette(theme_id);
+}
+
+/* Replaces `bl #0x080309BC` at 0x08030A94 inside wxa_app_launch.
+ * Synchronously releases Live SRAM buffers before constructing any app (BIRD/ANIM). */
+int hook_app_create(void *dev, uint32_t app_id, void **out_obj, uint32_t check_only) {
+    if (!check_only) {
+        live_buffers_release();
+    }
+    return stock_wxa_app_create(dev, app_id, out_obj, check_only);
 }
