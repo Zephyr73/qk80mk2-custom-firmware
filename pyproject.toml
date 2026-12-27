@@ -26,3 +26,7 @@ all = [
 
 [tool.setuptools.packages.find]
 include = ["emu*", "live*", "tools*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
