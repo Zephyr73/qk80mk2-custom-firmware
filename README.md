@@ -23,7 +23,28 @@ Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD micro
 
 ---
 
-## Quick Start: Build & Flash Firmware
+## Quick Install (Prebuilt Firmware)
+
+If you just want to flash and use the `"Live"` theme without installing a compiler:
+
+1. Grab [`releases/qk80mk2_plc_live.uf2`](releases/qk80mk2_plc_live.uf2) (checksum in [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt)):
+   ```text
+   SHA-256: 92908fdcb818d0990012c6856ac9ec0befe07d2db9ec3a0915f2c233376c85c2
+   ```
+   Verify locally if desired (PowerShell):
+   ```powershell
+   Get-FileHash releases\qk80mk2_plc_live.uf2 -Algorithm SHA256
+   ```
+2. Flash `releases/qk80mk2_plc_live.uf2` via `cfg.qwertykeys.com` (direct rear USB port, do not unplug mid-update).
+3. On the keyboard, open **Themes → Live** (or press the hardware theme-switching button until you see the big-clock screensaver).
+4. Close `cfg.qwertykeys.com` (it holds the USB CDC serial port) and stream a plugin from the companion **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)** repository.
+
+### Reverting to Official Firmware
+Flash the official QK80 MK2 PLC `v1.1.1` (or newer) `.uf2` via `cfg.qwertykeys.com`. Master MCU, bootloader, Option Bytes, `eeconfig`, and QSPI media are completely unaffected — even if `Live` (`theme_id = 5`) was selected when reverting, stock firmware automatically falls back to `Default`.
+
+---
+
+## Build From Source
 
 ### 1. Prerequisites
 - **Python 3.12** and [uv](https://docs.astral.sh/uv/) (recommended) or `pip`
@@ -31,7 +52,7 @@ Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD micro
   - Windows: `winget install Arm.GnuArmEmbeddedToolchain` (or MSYS2 `mingw-w64-ucrt-x86_64-arm-none-eabi-gcc`)
   - macOS: `brew install arm-none-eabi-gcc`
   - Linux: `sudo apt install gcc-arm-none-eabi`
-- Your own copy of the official stock **QK80 MK2 PLC `v1.1.1`** firmware (`.uf2` or `.bin`) from Qwertykeys — vendor binaries are **not** included in this repository.
+- Your own copy of the official stock **QK80 MK2 PLC `v1.1.1`** firmware (`.uf2` or `.bin`) from Qwertykeys — unmodified stock binaries are **not** included in this repository.
 
 ### 2. Set up the environment
 ```powershell
@@ -48,22 +69,16 @@ Drop the official `qk80mk2_plc_v1.1.1_*.uf2` (or `.bin`) into `firmware/` (gitig
 ```
 You can also pass `--stock path\to\stock.uf2` or set the `QK80_STOCK_PLC` environment variable.
 
-The builder compiles `firmware_src/`, verifies every single modified byte in stock `v1.1.1` against an explicit **36-byte whitelist**, checks the `<= 0xF6800` flash size limit (protecting the 3 × 2 KB `eeconfig` pages at `0x080FE800`), validates UF2 round-trip integrity, and outputs:
+The builder compiles `firmware_src/`, verifies every single modified byte in stock `v1.1.1` against an explicit **36-byte whitelist**, checks the `<= 0xF6800` flash size limit (protecting the 3 × 2 KB `eeconfig` pages at `0x080FE800`), validates UF2 round-trip integrity, and outputs reproducible images matching [`releases/SHA256SUMS.txt`](releases/SHA256SUMS.txt):
 - `build/qk80mk2_plc_live.bin`
 - `build/qk80mk2_plc_live.uf2`
 
-### 4. Flash (recommended: 1-byte smoke test first on new setups)
-1. Optional sanity check — build a harmless 1-byte edit (`"Flappy Bird"` → `"Flappy Birb"`):
-   ```powershell
-   .venv\Scripts\python.exe tools/build_uf2.py --smoke-1byte
-   ```
-   Flash `build/qk80mk2_plc_smoke_1byte.uf2` via `cfg.qwertykeys.com` → verify `"Flappy Birb"` in **Apps** → flash stock `v1.1.1` back to prove clean round-trip recovery.
-2. Flash `build/qk80mk2_plc_live.uf2` via `cfg.qwertykeys.com` (direct USB port, do not unplug).
-3. On the keyboard: open **Themes → Live** (or press the hardware theme-switching button until you see the big-clock screensaver).
-4. Close `cfg.qwertykeys.com` (it holds the USB CDC serial port) and stream a plugin from the companion **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)** repository.
-
-### Reverting to Official Firmware
-Flash the official QK80 MK2 PLC `v1.1.1` (or newer) `.uf2` via `cfg.qwertykeys.com`. Master MCU, bootloader, Option Bytes, `eeconfig`, and QSPI media are completely unaffected — even if `Live` (`theme_id = 5`) was selected when reverting, stock firmware automatically falls back to `Default`.
+### 4. Optional 1-byte smoke test (recommended on new setups)
+Build a harmless 1-byte edit (`"Flappy Bird"` → `"Flappy Birb"`):
+```powershell
+.venv\Scripts\python.exe tools/build_uf2.py --smoke-1byte
+```
+Flash `build/qk80mk2_plc_smoke_1byte.uf2` via `cfg.qwertykeys.com` → verify `"Flappy Birb"` in **Apps** → flash stock `v1.1.1` back to prove clean round-trip recovery before flashing `qk80mk2_plc_live.uf2`.
 
 ---
 
@@ -106,6 +121,7 @@ Viewer shortcuts: `Enter`/`m` (Menu/Confirm), `Esc` (Back), Arrow keys (Navigate
 ## Repository Layout
 
 ```text
+releases/          Prebuilt qk80mk2_plc_live.uf2 ready to flash + SHA256SUMS.txt
 firmware_src/      C/Thumb-2 custom PLC extension linked at 0x080B6800 (4 files + linker.ld)
 tools/build_uf2.py Compiles, audits 36-byte stock patch whitelist, and packs Microsoft UF2
 emu/               Unicorn AT32F435 emulator, QSPI/LCD/WDT/ERTC stubs, tkinter viewer
@@ -124,4 +140,4 @@ Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**.
 - You **must** keep attribution (`Required Notice: Copyright (c) 2025-2026 Zephyr73`) and a link/copy of the license with any distributed copy or derivative.
 - Commercial / for-profit use is **not** permitted without separate permission from the author.
 
-Official QK80 MK2 stock firmware binaries are **not** included in this repository and remain the property of Qwertykeys.
+Unmodified official QK80 MK2 stock firmware binaries are **not** included separately in this repository and remain the property of Qwertykeys. The prebuilt `releases/qk80mk2_plc_live.uf2` image is provided for convenience alongside the full build-from-source toolchain.

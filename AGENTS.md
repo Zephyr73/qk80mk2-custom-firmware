@@ -16,7 +16,7 @@ Machine-actionable specification for AI coding agents modifying, auditing, or de
   - Option Bytes / USD (FAP): `0x1FFFC000`
   - Wear-leveled `eeconfig`: `0x080FE800..0x080FFFFF`
 - **Hard flash image size limit:** `<= 0xF6800` (`1,009,664 B`).
-- **Never commit** `*.uf2`, `*.bin`, `*.elf`, `*.hex`, `*.map`, `firmware/`, `build/`, `.venv/`, or `scratch/`.
+- **Never commit** `*.uf2`, `*.bin`, `*.elf`, `*.hex`, `*.map`, `firmware/`, `build/`, `.venv/`, or `scratch/` — the single explicit exception is the curated release image `releases/qk80mk2_plc_live.uf2` (with `releases/SHA256SUMS.txt`), which must only be updated after passing both `tools/build_uf2.py` and the full 19-test Gate 1–3 suite.
 - **Strict binary diff whitelist:** every modified byte below `0x080B6800` must remain explicitly whitelisted and verified against stock `v1.1.1` in `tools/build_uf2.py` (currently **36 bytes** across 15 ranges).
 - **Keep `SIZEOF(.data) == 0`:** custom static state lives strictly in `.bss` (`0x2007A000`, zeroed by `hook_early_boot_wdt()`).
 - **Preserve all 3 rescue parachutes** in `firmware_src/rescue.c`:

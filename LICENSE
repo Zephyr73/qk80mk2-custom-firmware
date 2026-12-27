@@ -136,8 +136,9 @@ of your licenses.
 
 ## Third-Party Notice
 
-Official QK80 MK2 stock firmware binaries (Master nRF52840 and PLC AT32F435)
-are **not** included in or distributed by this repository. They remain the
-property of their respective copyright holders (Qwertykeys). Users must supply
-their own copy of stock PLC firmware `v1.1.1` when building patched `.uf2`
-images.
+Unmodified official QK80 MK2 stock firmware binaries (Master nRF52840 and PLC
+AT32F435) are **not** distributed separately by this repository and remain the
+property of their respective copyright holders (Qwertykeys). The prebuilt
+`releases/qk80mk2_plc_live.uf2` image is included strictly for noncommercial
+use by QK80 MK2 owners alongside the build-from-source toolchain (building from
+source requires supplying your own copy of stock PLC firmware `v1.1.1`).
