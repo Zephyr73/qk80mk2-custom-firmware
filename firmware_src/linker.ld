@@ -23,6 +23,7 @@ SECTIONS
         KEEP(*(.text.hook_uart_5x_trampoline))
         *(.text*)
         *(.rodata*)
+        KEEP(*(.rodata.fw_version))
         . = ALIGN(4);
     } > FLASH
 

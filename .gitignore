@@ -1,6 +1,6 @@
-# Vendor & generated firmware binaries (only the curated release UF2 is tracked)
+# Vendor & generated firmware binaries (only versioned release UF2 images are tracked)
 *.uf2
-!releases/qk80mk2_plc_live.uf2
+!releases/qk80mk2_plc_v*.uf2
 *.bin
 *.elf
 *.hex

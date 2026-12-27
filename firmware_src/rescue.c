@@ -1,5 +1,13 @@
 #include "stock_syms.h"
 
+#ifndef FW_VERSION_STR
+#define FW_VERSION_STR "v1.1.1-live.0.0.0-dev"
+#endif
+
+/* Self-identifying version tag in live_ext .rodata (0 bytes RAM / .data) */
+const char g_live_fw_version[] __attribute__((used, section(".rodata.fw_version"))) =
+    "QK80MK2_LIVE_FW=" FW_VERSION_STR;
+
 extern uint8_t __custom_bss_start[];
 extern uint8_t __custom_bss_end[];
 

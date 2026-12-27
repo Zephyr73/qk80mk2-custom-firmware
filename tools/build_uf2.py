@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
+import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -21,7 +24,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from emu.memory import resolve_stock_plc_bytes  # noqa: E402
+from emu.memory import load_plc_firmware_file, resolve_stock_plc_bytes  # noqa: E402
+
+VERSION_FILE = ROOT / "VERSION.json"
+FW_VERSION_TAG_PREFIX = b"QK80MK2_LIVE_FW="
 
 APP_FLASH_BASE = 0x08008000
 CUSTOM_FLASH_BASE = 0x080B6800
@@ -161,7 +167,25 @@ def unpack_and_verify_uf2(uf2_bytes: bytes, expected_bin: bytes, base_addr: int 
     assert all(b == 0 for b in trailing), "Non-zero trailing padding in UF2!"
 
 
-def compile_custom_payload(tc: dict[str, Path]) -> tuple[bytes, dict[str, int]]:
+def load_version_info() -> dict:
+    """Load and validate single-source-of-truth versioning metadata from VERSION.json."""
+    info = json.loads(VERSION_FILE.read_text(encoding="utf-8"))
+    stock_ver = info["stock_firmware"]["version"]
+    patch_ver = info["patch_version"]
+    expected_full = f"v{stock_ver}-live.{patch_ver}"
+    expected_uf2 = f"qk80mk2_plc_{expected_full}.uf2"
+    if info["full_version"] != expected_full:
+        raise ValueError(
+            f"VERSION.json full_version mismatch: expected {expected_full!r}, got {info['full_version']!r}"
+        )
+    if info["release_uf2"] != expected_uf2:
+        raise ValueError(
+            f"VERSION.json release_uf2 mismatch: expected {expected_uf2!r}, got {info['release_uf2']!r}"
+        )
+    return info
+
+
+def compile_custom_payload(tc: dict[str, Path], full_version: str) -> tuple[bytes, dict[str, int]]:
     """Compile firmware_src/*.c into a raw binary linked at 0x080B6800 + return symbol map."""
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     elf_path = BUILD_DIR / "live_ext.elf"
@@ -184,6 +208,7 @@ def compile_custom_payload(tc: dict[str, Path]) -> tuple[bytes, dict[str, int]]:
         "-Wall",
         "-Wextra",
         "-Werror",
+        f'-DFW_VERSION_STR="{full_version}"',
         f"-T{FW_SRC / 'linker.ld'}",
         "-Wl,--gc-sections",
         "-Wl,-u,fault_to_bootloader",
@@ -194,6 +219,7 @@ def compile_custom_payload(tc: dict[str, Path]) -> tuple[bytes, dict[str, int]]:
         "-Wl,-u,hook_theme_create_obj",
         "-Wl,-u,hook_menu_set_theme",
         "-Wl,-u,hook_app_create",
+        "-Wl,-u,g_live_fw_version",
         f"-Wl,-Map={map_path}",
         *[str(f) for f in c_files],
         "-o",
@@ -252,8 +278,20 @@ def audit_diff(
 
 def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool = True) -> tuple[Path, Path]:
     tc = find_toolchain()
+    vinfo = load_version_info()
+    stock_meta = vinfo["stock_firmware"]
+    full_version = vinfo["full_version"]
+
     stock = resolve_stock_plc_bytes(stock_path)
-    payload, syms = compile_custom_payload(tc)
+    stock_sha = hashlib.sha256(stock).hexdigest()
+    if stock_sha != stock_meta["bin_sha256"]:
+        raise AssertionError(
+            f"Stock PLC firmware SHA-256 mismatch!\n"
+            f"  Expected stock v{stock_meta['version']} ({stock_meta['release_date']}): {stock_meta['bin_sha256']}\n"
+            f"  Got                                                 : {stock_sha}"
+        )
+
+    payload, syms = compile_custom_payload(tc, full_version)
 
     required_syms = [
         "fault_to_bootloader",
@@ -264,6 +302,7 @@ def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool =
         "hook_theme_create_obj",
         "hook_menu_set_theme",
         "hook_app_create",
+        "g_live_fw_version",
         "wxa_live_page_class",
         "__custom_bss_start",
         "__custom_bss_end",
@@ -271,6 +310,10 @@ def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool =
     for s in required_syms:
         if s not in syms:
             raise KeyError(f"Missing required symbol in ELF: {s}")
+
+    expected_tag = FW_VERSION_TAG_PREFIX + full_version.encode("ascii") + b"\x00"
+    if expected_tag not in payload:
+        raise AssertionError(f"Embedded version banner missing from payload: {expected_tag!r}")
 
     # Verify stock bytes match expectations before patching
     for addr, (expected, desc) in EXPECTED_STOCK_BYTES.items():
@@ -324,26 +367,31 @@ def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool =
 
     out_bin = BUILD_DIR / "qk80mk2_plc_live.bin"
     out_uf2 = BUILD_DIR / "qk80mk2_plc_live.uf2"
+    out_versioned_uf2 = BUILD_DIR / vinfo["release_uf2"]
     out_bin.write_bytes(bytes(patched))
     uf2_bytes = pack_uf2(bytes(patched))
     unpack_and_verify_uf2(uf2_bytes, bytes(patched))
     out_uf2.write_bytes(uf2_bytes)
+    out_versioned_uf2.write_bytes(uf2_bytes)
+    uf2_sha256 = hashlib.sha256(uf2_bytes).hexdigest()
 
     if verbose:
         bss_sz = syms["__custom_bss_end"] - syms["__custom_bss_start"]
         print("=== QK80 MK2 Live Theme PLC Build & Audit Report ===")
-        print(f"  Stock base image : {len(stock):,} B (0x{len(stock):X})")
+        print(f"  Firmware version : {full_version} (source stock v{stock_meta['version']} + live patch {vinfo['patch_version']})")
+        print(f"  Stock base image : {len(stock):,} B (0x{len(stock):X}), SHA-256 OK")
         print(f"  Custom extension : {len(payload):,} B @ 0x{CUSTOM_FLASH_BASE:08X}..0x{CUSTOM_FLASH_BASE + len(payload) - 1:08X}")
         print(f"  Static .bss      : {bss_sz:,} B @ 0x{syms['__custom_bss_start']:08X}..0x{syms['__custom_bss_end']:08X}")
         print(f"  Total image size : {len(patched):,} B (0x{len(patched):X}) / limit 0x{HARD_MAX_IMAGE_SIZE:X} ({len(patched)*100/HARD_MAX_IMAGE_SIZE:.1f}%)")
         print(f"  UF2 blocks       : {len(uf2_bytes) // 512:,} ({len(uf2_bytes):,} B), round-trip OK")
+        print(f"  UF2 SHA-256      : {uf2_sha256}")
         print(f"  Whitelisted diffs: {sum(len(old) for _, old, _ in diffs)} changed bytes across {len(diffs)} contiguous ranges:")
         for addr, old, new in diffs:
             print(f"    0x{addr:08X} ({len(old):2d} B): {old.hex()} -> {new.hex()}")
         print(f"  Key symbols      :")
         for s in required_syms:
             print(f"    {s:26s} = 0x{syms[s]:08X}")
-        print(f"  Outputs          : {out_bin}, {out_uf2}")
+        print(f"  Outputs          : {out_bin}, {out_uf2}, {out_versioned_uf2}")
 
     return out_bin, out_uf2
 
@@ -378,9 +426,35 @@ def build_smoke_1byte(*, stock_path: Path | str | None = None, verbose: bool = T
     return out_bin, out_uf2
 
 
+def inspect_firmware(path: Path) -> None:
+    """Identify and display embedded version and hashes for a PLC .uf2 or .bin file."""
+    vinfo = load_version_info()
+    stock_meta = vinfo["stock_firmware"]
+    file_bytes = path.read_bytes()
+    raw_bin = load_plc_firmware_file(path)
+    file_sha = hashlib.sha256(file_bytes).hexdigest()
+    bin_sha = hashlib.sha256(raw_bin).hexdigest()
+
+    m = re.search(FW_VERSION_TAG_PREFIX + rb"([^\x00]+)", raw_bin)
+    if m:
+        detected = m.group(1).decode("ascii", errors="replace")
+        kind = f"QK80 MK2 Live custom firmware ({detected})"
+    elif bin_sha == stock_meta["bin_sha256"]:
+        kind = f"Official stock QK80 MK2 PLC v{stock_meta['version']} ({stock_meta['release_date']})"
+    else:
+        kind = "Unknown / unversioned image (no QK80MK2_LIVE_FW tag)"
+
+    print(f"File       : {path}")
+    print(f"Detected   : {kind}")
+    print(f"File size  : {len(file_bytes):,} B (SHA-256: {file_sha})")
+    print(f"Raw image  : {len(raw_bin):,} B (0x{len(raw_bin):X}, SHA-256: {bin_sha})")
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Build & audit custom QK80 MK2 PLC UF2")
+    ap = argparse.ArgumentParser(description="Build, audit, and inspect custom QK80 MK2 PLC UF2")
     ap.add_argument("--smoke-1byte", action="store_true", help="Build 1-byte Phase 4 smoke-test UF2")
+    ap.add_argument("--version", action="store_true", help="Print firmware version metadata from VERSION.json and exit")
+    ap.add_argument("--inspect", type=Path, default=None, help="Inspect a PLC .uf2 or .bin and print embedded version/hashes")
     ap.add_argument(
         "--stock",
         type=Path,
@@ -388,6 +462,17 @@ def main() -> None:
         help="Path to official stock QK80 MK2 v1.1.1 PLC .uf2 or .bin (defaults to firmware/ or $QK80_STOCK_PLC)",
     )
     args = ap.parse_args()
+    if args.version:
+        vinfo = load_version_info()
+        sm = vinfo["stock_firmware"]
+        print(f"full_version : {vinfo['full_version']}")
+        print(f"source_stock : v{sm['version']} ({sm['release_date']}, sha256={sm['bin_sha256']})")
+        print(f"custom_patch : live.{vinfo['patch_version']}")
+        print(f"release_uf2  : {vinfo['release_uf2']}")
+        return
+    if args.inspect is not None:
+        inspect_firmware(args.inspect)
+        return
     if args.smoke_1byte:
         build_smoke_1byte(stock_path=args.stock)
     else:

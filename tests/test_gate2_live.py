@@ -672,3 +672,23 @@ def test_gate2_menu_preserves_live_canvas_and_releases_on_switch(live_fw_bytes: 
     assert expired_px == (0, 0, 0), f"Expected standby after Menu timeout, got {expired_px}"
     assert emu.fault_vector_hits == 0
     assert emu.periph.reset_requested is False
+
+
+def test_gate2_version_metadata_embedded_and_synced(live_fw_bytes: bytes) -> None:
+    """VERSION.json, pyproject.toml, and embedded .rodata firmware tag must stay in sync."""
+    import json
+    import tomllib
+
+    vinfo = json.loads(Path("VERSION.json").read_text(encoding="utf-8"))
+    stock_ver = vinfo["stock_firmware"]["version"]
+    patch_ver = vinfo["patch_version"]
+    full_ver = vinfo["full_version"]
+
+    assert full_ver == f"v{stock_ver}-live.{patch_ver}"
+    assert vinfo["release_uf2"] == f"qk80mk2_plc_{full_ver}.uf2"
+
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["version"] == f"{patch_ver}+plc{stock_ver}"
+
+    tag = f"QK80MK2_LIVE_FW={full_ver}\0".encode("ascii")
+    assert tag in live_fw_bytes, f"Embedded firmware version tag not found: {tag!r}"
