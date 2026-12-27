@@ -353,7 +353,11 @@ def test_gate2_live_streaming_ops_and_timeout(live_fw_bytes: bytes) -> None:
     emu.send_iamt(build_iamt_packet(0, 0, 0, 0, 0x02, 6), outer_w=0, outer_h=0)
     emu.run_ms(400, step_ms=50, insns_per_step=400_000)
     assert _mean_abs_diff(emu.get_image(), stream_img) > 5.0, "Explicit disconnect did not restore standby!"
-    assert _mean_abs_diff(emu.get_image(), custom_standby_img) < 3.0, "Explicit disconnect did not match custom standby!"
+    # Compare bottom status band (big 47 px seconds digit may have ticked forward)
+    status_box = (0, 124, LCD_WIDTH, LCD_HEIGHT)
+    assert _mean_abs_diff(emu.get_image().crop(status_box), custom_standby_img.crop(status_box)) < 1.0, (
+        "Explicit disconnect did not match custom standby status!"
+    )
 
     # Zero QSPI flash wear & zero Loading... overlay across all IAMT operations!
     assert emu.periph.qspi.erase_count == 0

@@ -83,6 +83,7 @@ typedef struct {
 #define LV_LABEL_CLASS          ((const lv_obj_class_t *)0x0804F158u)
 #define STOCK_FONT_16           ((const void *)0x080488A8u)
 #define STOCK_FONT_21           ((const void *)0x0804F120u)
+#define STOCK_FONT_47           ((const void *)0x0804F190u)
 
 /* Helper for Thumb function pointers */
 #define THUMB_FN(type, addr)    ((type)((addr) | 1u))
@@ -129,7 +130,6 @@ extern const lv_obj_class_t wxa_live_page_class;
 
 /* Shared live theme state (lives in 4 KB static .bss @ 0x2007A000) */
 extern void     *g_live_page_obj;
-extern void     *g_live_title_lbl;
 extern void     *g_live_status_lbl;
 extern void     *g_live_clock_lbl;
 extern uint8_t  *g_live_canvas;

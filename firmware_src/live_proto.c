@@ -239,7 +239,6 @@ static void mark_stream_active(void) {
     g_live_stream_active = 1u;
     g_live_disconnected = 0u;
     g_live_last_pkt_ms = stock_rtc_get_ms();
-    if (g_live_title_lbl)  lv_obj_add_flag(g_live_title_lbl, LV_OBJ_FLAG_HIDDEN);
     if (g_live_status_lbl) lv_obj_add_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
     if (g_live_clock_lbl)  lv_obj_add_flag(g_live_clock_lbl, LV_OBJ_FLAG_HIDDEN);
     if (g_live_page_obj)   lv_obj_invalidate(g_live_page_obj);
@@ -248,7 +247,6 @@ static void mark_stream_active(void) {
 static void enter_standby(uint8_t disconnected) {
     g_live_stream_active = 0u;
     g_live_disconnected = disconnected;
-    if (g_live_title_lbl)  lv_obj_clear_flag(g_live_title_lbl, LV_OBJ_FLAG_HIDDEN);
     if (g_live_status_lbl) {
         if (disconnected) {
             lv_label_set_text(g_live_status_lbl, "Stream disconnected");

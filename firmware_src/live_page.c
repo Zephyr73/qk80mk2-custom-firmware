@@ -2,7 +2,6 @@
 
 /* Static state in 4 KB .bss @ 0x2007A000 (zeroed by hook_early_boot_wdt) */
 void     *g_live_page_obj;
-void     *g_live_title_lbl;
 void     *g_live_status_lbl;
 void     *g_live_clock_lbl;
 uint8_t  *g_live_canvas;
@@ -63,7 +62,6 @@ static void wxa_live_page_on_pause(void *obj) {
     (void)obj;
 
     g_live_page_obj      = NULL;
-    g_live_title_lbl     = NULL;
     g_live_status_lbl    = NULL;
     g_live_clock_lbl     = NULL;
     g_live_stream_active = 0u;
@@ -95,16 +93,15 @@ static void wxa_live_page_ctor(const lv_obj_class_t *class_p, void *obj) {
     g_live_last_pkt_ms    = stock_rtc_get_ms();
     g_live_last_clock_sec = 0xFFFFFFFFu;
 
-    /* Create the 3 small standby labels BEFORE allocating the 224 KB buffers so
+    /* Create clean screensaver standby labels BEFORE allocating the 224 KB buffers so
      * canvas+staging sit at the top of the heap and return cleanly on pause. */
-    g_live_title_lbl  = create_styled_label(obj, "LIVE DISPLAY", STOCK_FONT_21, lv_color_make(0xE6, 0xED, 0xF3), -34);
-    g_live_status_lbl = create_styled_label(obj, g_live_custom_status, STOCK_FONT_16, lv_color_make(0x8B, 0x94, 0x9E), 2);
-
     uint32_t now_sec = (uint32_t)stock_rtc_get_unix_time();
     char clock_buf[9];
     format_hhmmss(now_sec, clock_buf);
-    g_live_clock_lbl  = create_styled_label(obj, clock_buf, STOCK_FONT_16, lv_color_make(0x58, 0xA6, 0xFF), 36);
+    g_live_clock_lbl  = create_styled_label(obj, clock_buf, STOCK_FONT_47, lv_color_make(0xF4, 0xF6, 0xF8), -14);
     g_live_last_clock_sec = now_sec;
+
+    g_live_status_lbl = create_styled_label(obj, g_live_custom_status, STOCK_FONT_16, lv_color_make(0x6E, 0x76, 0x81), 58);
 
     /* Dynamically allocate 110 KB active canvas + 112 KB staging buffer ONLY while Live is active.
      * Ensures 0 extra RAM usage on stock themes (Default/Code/Meow/Eva). */
@@ -163,10 +160,10 @@ static void wxa_live_page_event(const lv_obj_class_t *class_p, void *e) {
         wxa_prepare_img_draw_dsc(dsc_buf, &img);
         lv_draw_img(draw_ctx, dsc_buf + 0x18, &coords, dsc_buf + 0x38);
     } else {
-        /* Draw crisp dark slate background (#0E1117) behind standby labels */
+        /* Draw pure black (#000000) screensaver background behind standby clock & status */
         uint8_t rect_dsc[128];
         lv_draw_rect_dsc_init(rect_dsc);
-        uint32_t bg = lv_color_make(0x0E, 0x11, 0x17);
+        uint32_t bg = lv_color_make(0x00, 0x00, 0x00);
         rect_dsc[0x21] = (uint8_t)(bg & 0xFFu);         /* B */
         rect_dsc[0x22] = (uint8_t)((bg >> 8) & 0xFFu);  /* G */
         rect_dsc[0x23] = (uint8_t)((bg >> 16) & 0xFFu); /* R */
@@ -183,7 +180,6 @@ void live_page_tick(uint32_t now_ms) {
         if ((now_ms - g_live_last_pkt_ms) >= g_live_timeout_ms) {
             g_live_stream_active = 0u;
             g_live_disconnected  = 1u;
-            if (g_live_title_lbl)  lv_obj_clear_flag(g_live_title_lbl, LV_OBJ_FLAG_HIDDEN);
             if (g_live_status_lbl) {
                 lv_label_set_text(g_live_status_lbl, "Stream disconnected");
                 lv_obj_clear_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
