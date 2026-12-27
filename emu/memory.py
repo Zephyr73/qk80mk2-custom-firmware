@@ -117,7 +117,7 @@ def find_stock_plc_path(explicit_path: Path | str | None = None) -> Path:
 
     search_dirs = (
         REPO_ROOT / "firmware",
-        REPO_ROOT.parent / "Keyboard" / "firmware",
+        REPO_ROOT.parent / "qk80mk2" / "firmware",
     )
     patterns = (
         "*plc*v1.1.1*.bin",
