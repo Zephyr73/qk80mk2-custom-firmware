@@ -1,0 +1,481 @@
+"""Gate 2 adversarial test suite for QK80 MK2 5th 'Live' theme custom PLC firmware."""
+
+from __future__ import annotations
+
+import os
+import struct
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageChops
+from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP
+
+from emu import QK80PLCEmulator
+from emu.machine import (
+    KEY_BKSP,
+    KEY_ESC,
+    KEY_SPACE,
+    build_iamt_packet,
+)
+from emu.peripherals import LCD_HEIGHT, LCD_WIDTH
+from tools.build_uf2 import build_live_firmware
+
+SCRATCH = Path("scratch")
+LIVE_BIN = Path("build/qk80mk2_plc_live.bin")
+
+
+def _rgb565_le(r: int, g: int, b: int) -> bytes:
+    pix = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+    return struct.pack("<H", pix)
+
+
+def _lzo1x_encode_literal(data: bytes) -> bytes:
+    """Minimal spec-compliant LZO1X encoder using literal run + EOF (0x11 0x00 0x00).
+    For Phase 2 testing against stock 0x0803FE2C; full match-compressing LZO1X comes in Phase 3."""
+    n = len(data)
+    out = bytearray()
+    if n <= 238:
+        out.append(17 + n)
+        out.extend(data)
+    else:
+        # First literal chunk: 238 B (token = 255)
+        out.append(0)
+        rem = n - 3
+        while rem > 255:
+            out.append(0)
+            rem -= 255
+        out.append(rem)
+        out.extend(data)
+    # Wait: for n <= 238 with initial token > 17, first_literal_run MUST be followed by a match/EOF!
+    # Cleanest universally valid LZO1X literal-only encoding (starting with t == 0 -> t+3 bytes):
+    out = bytearray()
+    if n < 4:
+        out.append(17 + n)
+        out.extend(data)
+    elif n <= 18:
+        out.append(n - 3)
+        out.extend(data)
+    else:
+        out.append(0)
+        rem = n - 18
+        while rem > 255:
+            out.append(0)
+            rem -= 255
+        out.append(rem)
+        out.extend(data)
+    # LZO1X EOF marker (M4 with offset == 0)
+    out.extend(b"\x11\x00\x00")
+    return bytes(out)
+
+
+def _lzo1x_encode_rle_match(pattern_2b: bytes, pixel_count: int) -> bytes:
+    """Encode a solid-color RGB565 span using LZO1X literals + M2/M3 back-references
+    so stock 0x0803FE2C match-copying AND lzo1x_validate back-ref checking are exercised."""
+    assert len(pattern_2b) == 2 and pixel_count >= 16
+    raw = pattern_2b * pixel_count
+    # Emit first 4 literal bytes (token 17+4 = 21 -> actually use 0x01 for 4 literal bytes: 1 + 3 = 4)
+    out = bytearray()
+    out.append(1)  # literal count = 1 + 3 = 4
+    out.extend(raw[:4])
+    rem = len(raw) - 4
+    # Emit M3 match (off=2, repeat last 2 bytes) in chunks of up to 255+31+2 = 288 bytes
+    # Wait: M3 token 0x20 | 0 -> extended len (len-2-31), followed by b0=(off_lo<<2)|lit_cnt, b1=off_hi.
+    # For M3 offset=2: m_off = 1 + (b0>>2) + (b1<<6) = 2 -> b0>>2 = 1 -> b0 = 4, b1 = 0, lit_cnt = 0.
+    while rem >= 4:
+        chunk = min(rem, 250)
+        if chunk <= 33:
+            out.append(0x20 | (chunk - 2))
+        else:
+            out.append(0x20)
+            ext = chunk - 2 - 31
+            while ext > 255:
+                out.append(0)
+                ext -= 255
+            out.append(ext)
+        out.extend(b"\x04\x00")  # offset = 2, trailing literals = 0
+        rem -= chunk
+    if rem > 0:
+        # Finish remaining 1..3 bytes as a trailing M4? No, emit EOF with 0 literals by trimming M3 above,
+        # OR encode literal run if rem==3 (M1). Simpler: keep pixel_count so rem % 2 == 0 and chunk >= 4.
+        # Handle rem == 2 via M3 with len=2? M3 min len is 3; use M2 (len=2, off=2 -> t = (0<<5)|(1<<2) = 0x44, next=0 -> off = 1 + 1 = 2, len = 2)!
+        assert rem == 2
+        out.extend(b"\x44\x00")
+    out.extend(b"\x11\x00\x00")
+    return bytes(out)
+
+
+def _mean_abs_diff(a: Image.Image, b: Image.Image) -> float:
+    diff = ImageChops.difference(a.convert("RGB"), b.convert("RGB"))
+    hist = diff.histogram()
+    total = sum((i % 256) * c for i, c in enumerate(hist))
+    return total / (LCD_WIDTH * LCD_HEIGHT * 3)
+
+
+def _heap_end(emu: QK80PLCEmulator) -> int:
+    return struct.unpack_from("<I", emu.uc.mem_read(0x20000950, 4))[0]
+
+
+@pytest.fixture(scope="module")
+def live_fw_bytes() -> bytes:
+    out_bin, _out_uf2 = build_live_firmware(verbose=True)
+    return out_bin.read_bytes()
+
+
+def _boot_live(fw_bytes: bytes, *, route_faults: bool = False) -> QK80PLCEmulator:
+    emu = QK80PLCEmulator(fw_bytes=fw_bytes, route_faults_to_vector=route_faults)
+    emu.boot()
+    emu.run_ms(1200, step_ms=100, insns_per_step=300_000)
+    return emu
+
+
+def _select_live_theme(emu: QK80PLCEmulator, *, save_menu_shot: bool = False) -> None:
+    emu.open_menu()
+    emu.run_ms(300)
+    emu.open_menu()
+    emu.run_ms(300)
+    # Default (idx 0) -> 4x Down -> Live (idx 4, theme_id=5)
+    for _ in range(4):
+        emu.menu_down()
+        emu.run_ms(180)
+    if save_menu_shot:
+        emu.save_screenshot(SCRATCH / "gate2_themes_menu_live.png")
+    emu.open_menu()
+    emu.run_ms(600)
+
+
+def test_gate2_fresh_boot_stock_default_and_wdt(live_fw_bytes: bytes) -> None:
+    """Patched firmware boots into unmodified Default theme (id=1), enables WDT, clears BPR6 after 2s."""
+    emu = _boot_live(live_fw_bytes)
+    assert emu.get_current_theme_id() == 1, f"Expected Default theme (1), got {emu.get_current_theme_id()}"
+    assert emu.periph.wdt_enabled is True, "WDT was not enabled at early boot!"
+    assert emu.periph.ertc_bpr[6] == 1, f"Expected BPR6=1 before 2s healthy window, got {emu.periph.ertc_bpr[6]}"
+
+    # Run past 2s healthy superloop window
+    emu.run_ms(1200, step_ms=100, insns_per_step=300_000)
+    assert emu.periph.ertc_bpr[6] == 0, f"Expected BPR6=0 after 2s healthy window, got {emu.periph.ertc_bpr[6]}"
+    assert emu.periph.reset_requested is False
+
+
+def test_gate2_parachute_hardfault_stackless(live_fw_bytes: bytes) -> None:
+    """Intentional crash with corrupted SP enters fault_to_bootloader -> BPR5=0xF04669EF + SYSRESETREQ."""
+    emu = _boot_live(live_fw_bytes, route_faults=True)
+    # Corrupt SP to unaligned low SRAM to prove zero-stack HardFault handler works!
+    emu.uc.reg_write(UC_ARM_REG_SP, 0x20000004)
+    # Execute UDF #0 at sentinel page (0x09000200) -> triggers fault vector 3 (HardFault)
+    emu.uc.mem_write(0x09000200, bytes([0x00, 0xDE, 0x00, 0xBF]))
+    emu.uc.reg_write(UC_ARM_REG_PC, 0x09000201)
+    emu._run_slice(100)
+
+    assert emu.fault_vector_hits == 1
+    assert emu.periph.bpr5_write_bpwen is True
+    assert emu.periph.ertc_bpr[5] == 0xF04669EF
+    assert emu.periph.ertc_bpr[6] == 0
+    assert emu.periph.reset_requested is True
+    assert emu.periph.reset_reason == "SYSRESETREQ"
+
+
+def test_gate2_parachute_wdt_3_strike_bootloop(live_fw_bytes: bytes) -> None:
+    """Infinite loop triggers WDT resets across 2 boots, then 3rd boot jumps straight to bootloader."""
+    emu = QK80PLCEmulator(fw_bytes=live_fw_bytes, auto_handshake=False)
+
+    # Plant an infinite loop (`b .` = 0xE7FE) executed right when superloop top is reached
+    def hang_on_superloop(uc, addr, size, ud):
+        uc.mem_write(0x09000300, bytes([0xFE, 0xE7]))  # b .
+        uc.reg_write(UC_ARM_REG_PC, 0x09000301)
+
+    h = emu.uc.hook_add(4, hang_on_superloop, begin=0x080170CE, end=0x080170CE)
+
+    # Boot 1: WDT expires after ~4s, BPR6 == 1
+    emu.boot()
+    emu.run_ms(5000, step_ms=250, insns_per_step=50_000)
+    assert emu.periph.reset_requested is True and emu.periph.reset_reason == "WDT"
+    assert emu.periph.ertc_bpr[6] == 1
+
+    # Boot 2: WDT expires after ~4s, BPR6 == 2
+    emu.warm_reset()
+    emu.boot()
+    emu.run_ms(5000, step_ms=250, insns_per_step=50_000)
+    assert emu.periph.reset_requested is True and emu.periph.reset_reason == "WDT"
+    assert emu.periph.ertc_bpr[6] == 2
+
+    # Boot 3: hook_early_boot_wdt sees strike 3 -> immediate bootloader entry BEFORE superloop!
+    emu.uc.hook_del(h)
+    emu.warm_reset()
+    emu._run_slice(5_000_000)
+    assert emu.periph.bpr5_write_bpwen is True
+    assert emu.periph.ertc_bpr[5] == 0xF04669EF
+    assert emu.periph.ertc_bpr[6] == 0
+    assert emu.periph.reset_requested is True
+    assert emu.periph.reset_reason == "SYSRESETREQ"
+
+
+def test_gate2_parachute_early_rescue_key_combo(live_fw_bytes: bytes) -> None:
+    """Holding Esc+Bksp+Space during first 3s of boot forces bootloader entry."""
+    emu = QK80PLCEmulator(fw_bytes=live_fw_bytes)
+    emu.boot()
+    # Hold Esc (0,0) + Bksp (1,14) + Space (5,6)
+    buf = bytearray(12)
+    for row, col in (KEY_ESC, KEY_BKSP, KEY_SPACE):
+        w = struct.unpack_from("<H", buf, row * 2)[0] | (1 << col)
+        struct.pack_into("<H", buf, row * 2, w)
+    emu.send_keys(bytes(buf))
+    emu.run_ms(200)
+
+    assert emu.periph.bpr5_write_bpwen is True
+    assert emu.periph.ertc_bpr[5] == 0xF04669EF
+    assert emu.periph.ertc_bpr[6] == 0
+    assert emu.periph.reset_requested is True
+    assert emu.periph.reset_reason == "SYSRESETREQ"
+
+
+def test_gate2_live_theme_ui_persistence_and_stock_compat(live_fw_bytes: bytes) -> None:
+    """5th 'Live' theme appears in menu, shows standby, persists across reboot, & stock themes/apps work."""
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    emu = _boot_live(live_fw_bytes)
+    emu.periph.qspi.reset_counters()
+
+    # Select Live theme via real menu clicks
+    _select_live_theme(emu, save_menu_shot=True)
+    assert emu.get_current_theme_id() == 5, f"Expected Live theme_id=5, got {emu.get_current_theme_id()}"
+    standby_img = emu.get_image()
+    emu.save_screenshot(SCRATCH / "gate2_live_standby.png")
+
+    heap_live = _heap_end(emu)
+    print(f"Live active heap_end=0x{heap_live:08X}")
+    assert heap_live < 0x20079000, f"Heap too close to custom .bss @ 0x2007A000: 0x{heap_live:08X}"
+
+    # Wait past stock eeconfig's 4-second wear-leveling debounce flush before rebooting
+    emu.run_ms(5000, step_ms=250, insns_per_step=100_000)
+
+    # Verify warm reset persists directly into Live theme (id=5)
+    emu.warm_reset(preserve_bpr=True, preserve_eeconfig=True)
+    emu.boot()
+    emu.run_ms(1500, step_ms=100, insns_per_step=300_000)
+    assert emu.get_current_theme_id() == 5, f"Expected reboot persistence into theme 5, got {emu.get_current_theme_id()}"
+    emu.save_screenshot(SCRATCH / "gate2_live_after_reboot.png")
+
+    # Cycle across ALL 5 themes repeatedly (2 rounds: 5->4->3->2->1->2->3->4->5) and verify no crashes & stable heap
+    visited_themes: list[int] = [emu.get_current_theme_id()]
+    heaps: list[int] = []
+    for _round in range(2):
+        for direction in ("up", "down"):
+            for _ in range(4):
+                emu.open_menu(); emu.run_ms(250)
+                emu.open_menu(); emu.run_ms(250)
+                if direction == "up":
+                    emu.menu_up()
+                else:
+                    emu.menu_down()
+                emu.run_ms(150)
+                emu.open_menu(); emu.run_ms(500)
+                visited_themes.append(emu.get_current_theme_id())
+                heaps.append(_heap_end(emu))
+                assert emu.periph.reset_requested is False
+    print("Visited themes:", visited_themes)
+    print("Theme cycle heap_ends:", [hex(h) for h in heaps])
+    assert set(visited_themes) == {1, 2, 3, 4, 5}, f"Expected all 5 themes visited, got {visited_themes}"
+    assert max(heaps) < 0x20079000, f"Heap approached 0x2007A000: max=0x{max(heaps):08X}"
+
+    # Verify UART 0x60 still works on patched firmware
+    emu.send_ota_enter()
+    assert emu.periph.ertc_bpr[5] == 0xF04669EF
+    assert emu.periph.reset_requested is True and emu.periph.reset_reason == "SYSRESETREQ"
+
+
+def test_gate2_live_streaming_ops_and_timeout(live_fw_bytes: bytes) -> None:
+    """Test raw (0x00), LZO1X (0x01), heartbeat (0x03), timeout, custom text (0x04), disconnect (0x02)."""
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    emu = _boot_live(live_fw_bytes)
+    _select_live_theme(emu)
+    emu.periph.qspi.reset_counters()
+    emu.upload_overlay_events.clear()
+
+    standby_img = emu.get_image()
+
+    # 1. op=0x00: full-screen raw RGB565 dark navy background (0x10, 0x20, 0x40)
+    raw_bg = _rgb565_le(0x10, 0x20, 0x40) * (LCD_WIDTH * LCD_HEIGHT)
+    pkt0 = build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 1, raw_bg)
+    emu.send_iamt(pkt0, outer_w=LCD_WIDTH, outer_h=LCD_HEIGHT)
+    emu.run_ms(120)
+
+    # 2. op=0x01: partial LZO1X RLE dirty rect (bright cyan bar at x=20, y=40, w=280, h=40)
+    cyan_rle = _lzo1x_encode_rle_match(_rgb565_le(0x00, 0xE5, 0xFF), 280 * 40)
+    pkt1 = build_iamt_packet(20, 40, 280, 40, 0x01, 2, cyan_rle)
+    emu.send_iamt(pkt1, outer_w=280, outer_h=40, hdr_u16=len(cyan_rle))
+    emu.run_ms(120)
+
+    # 3. op=0x00: small partial dirty rect (bright coral square at x=40, y=100, w=80, h=50)
+    coral_raw = _rgb565_le(0xFF, 0x55, 0x44) * (80 * 50)
+    pkt2 = build_iamt_packet(40, 100, 80, 50, 0x00, 3, coral_raw)
+    emu.send_iamt(pkt2, outer_w=80, outer_h=50)
+    emu.run_ms(150)
+
+    stream_img = emu.get_image()
+    emu.save_screenshot(SCRATCH / "gate2_live_stream.png")
+
+    # Verify exact pixels for background, LZO1X cyan rect, and raw coral rect
+    bg_px = stream_img.getpixel((5, 5))
+    cyan_px = stream_img.getpixel((160, 60))
+    coral_px = stream_img.getpixel((80, 125))
+    print(f"Live pixels: bg={bg_px} cyan(LZO1X)={cyan_px} coral(raw)={coral_px}")
+    assert abs(bg_px[0] - 0x10) <= 12 and abs(bg_px[1] - 0x20) <= 12 and abs(bg_px[2] - 0x40) <= 12
+    assert cyan_px[0] < 20 and cyan_px[1] > 210 and cyan_px[2] > 240
+    assert coral_px[0] > 240 and 60 < coral_px[1] < 110 and 45 < coral_px[2] < 95
+
+    # 4. op=0x03 heartbeat keeps stream alive past 5s + 5s = 10s
+    emu.run_ms(6000, step_ms=500, insns_per_step=120_000)
+    hb = build_iamt_packet(0, 0, 0, 0, 0x03, 4)
+    emu.send_iamt(hb, outer_w=0, outer_h=0)
+    emu.run_ms(6000, step_ms=500, insns_per_step=120_000)
+    assert _mean_abs_diff(emu.get_image(), stream_img) < 1.0, "Heartbeat failed to keep stream alive!"
+
+    # 5. Let 10s idle timeout elapse -> must show "Stream disconnected" standby screen
+    emu.run_ms(5000, step_ms=500, insns_per_step=120_000)
+    emu.run_ms(400, step_ms=50, insns_per_step=400_000)
+    disc_img = emu.get_image()
+    emu.save_screenshot(SCRATCH / "gate2_live_disconnected.png")
+    assert _mean_abs_diff(disc_img, stream_img) > 5.0, "Idle timeout did not restore standby screen!"
+
+    # 6. op=0x04 custom standby text + 3s timeout, then op=0x02 explicit disconnect
+    cfg_payload = struct.pack("<H", 3) + b"PC app paused"
+    cfg_pkt = build_iamt_packet(0, 0, 0, 0, 0x04, 5, cfg_payload)
+    emu.send_iamt(cfg_pkt, outer_w=0, outer_h=0, hdr_u16=len(cfg_payload))
+    emu.run_ms(300, step_ms=50, insns_per_step=400_000)
+    custom_standby_img = emu.get_image()
+    emu.save_screenshot(SCRATCH / "gate2_live_custom_standby.png")
+    assert _mean_abs_diff(custom_standby_img, disc_img) > 0.2
+
+    # Bring stream back and explicitly disconnect via op=0x02
+    emu.send_iamt(pkt2, outer_w=80, outer_h=50)
+    emu.run_ms(250, step_ms=50, insns_per_step=400_000)
+    assert _mean_abs_diff(emu.get_image(), custom_standby_img) > 5.0, "Stream did not resume after standby!"
+    emu.send_iamt(build_iamt_packet(0, 0, 0, 0, 0x02, 6), outer_w=0, outer_h=0)
+    emu.run_ms(400, step_ms=50, insns_per_step=400_000)
+    assert _mean_abs_diff(emu.get_image(), stream_img) > 5.0, "Explicit disconnect did not restore standby!"
+    assert _mean_abs_diff(emu.get_image(), custom_standby_img) < 3.0, "Explicit disconnect did not match custom standby!"
+
+    # Zero QSPI flash wear & zero Loading... overlay across all IAMT operations!
+    assert emu.periph.qspi.erase_count == 0
+    assert emu.periph.qspi.program_count == 0
+    assert emu.upload_overlay_events == []
+
+
+def test_gate2_stock_abkt_and_flappy_compat(live_fw_bytes: bytes) -> None:
+    """Patched firmware preserves stock ABKT upload, QSPI writes, Loading..., and Flappy Bird."""
+    from tests.test_gate1_stock import _build_quadrant_abkt
+
+    emu = _boot_live(live_fw_bytes)
+    emu.periph.qspi.reset_counters()
+    emu.upload_overlay_events.clear()
+
+    # Stock ABKT upload on Default theme
+    emu.send_abkt(_build_quadrant_abkt())
+    emu.run_ms(800, step_ms=100, insns_per_step=400_000)
+    assert 1 in emu.upload_overlay_events and 0 in emu.upload_overlay_events
+    assert 10 in emu.periph.qspi.erased_blocks and emu.periph.qspi.program_count > 0
+
+    img = emu.get_image()
+    tl = img.getpixel((120, 40))
+    tr = img.getpixel((280, 40))
+    bl = img.getpixel((40, 130))
+    br = img.getpixel((280, 130))
+    assert tl[0] > 200 and tl[1] < 40 and tl[2] < 40, f"ABKT TL should be Red, got {tl}"
+    assert tr[1] > 200 and tr[0] < 40 and tr[2] < 40, f"ABKT TR should be Green, got {tr}"
+    assert bl[2] > 200 and bl[0] < 40 and bl[1] < 40, f"ABKT BL should be Blue, got {bl}"
+    assert br[0] > 200 and br[1] > 200 and br[2] < 40, f"ABKT BR should be Yellow, got {br}"
+
+    # Stock Apps -> Flappy Bird
+    emu.open_menu(); emu.run_ms(300)
+    emu.menu_right(); emu.run_ms(250)
+    emu.open_menu(); emu.run_ms(250)
+    emu.open_menu(); emu.run_ms(500)
+    fb_before = emu.get_image()
+    for _ in range(3):
+        emu.press_key(*KEY_SPACE, hold_ms=60, release_ms=140)
+        emu.run_ms(180)
+    fb_after = emu.get_image()
+    assert _mean_abs_diff(fb_before, fb_after) > 0.5, "Flappy Bird did not animate on patched firmware!"
+    assert emu.periph.reset_requested is False
+
+
+def test_gate2_iamt_adversarial_fuzz(live_fw_bytes: bytes) -> None:
+    """Fuzz IAMT with bad CRC, truncated, out-of-bounds, unknown ops, and garbage LZO1X."""
+    emu = _boot_live(live_fw_bytes)
+    _select_live_theme(emu)
+    emu.periph.qspi.reset_counters()
+    emu.upload_overlay_events.clear()
+
+    # Valid baseline frame (green 320x172) — wait for LVGL flush and confirm green pixels
+    green_raw = _rgb565_le(0x00, 0xAA, 0x00) * (LCD_WIDTH * LCD_HEIGHT)
+    emu.send_iamt(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 0, green_raw))
+    emu.run_ms(250, step_ms=50, insns_per_step=300_000)
+    baseline = emu.get_image()
+    assert baseline.getpixel((160, 86))[1] > 150, f"Baseline not rendered green: {baseline.getpixel((160, 86))}"
+
+    bad_cases: list[tuple[str, bytes, int]] = [
+        ("bad_crc", build_iamt_packet(0, 0, 4, 4, 0x00, 1, b"\xFF" * 32, crc_override=0xBEEF), 0),
+        ("truncated_hdr", b"\x01\x02\x03", 0),
+        ("truncated_pay", build_iamt_packet(0, 0, 10, 10, 0x00, 2, b"\xAA" * 16), 0),
+        ("zero_w", build_iamt_packet(0, 0, 0, 10, 0x00, 3, b""), 0),
+        ("zero_h", build_iamt_packet(0, 0, 10, 0, 0x00, 4, b""), 0),
+        ("huge_w", build_iamt_packet(0, 0, 9999, 10, 0x00, 5, b"\x00" * 64), 0),
+        ("x_plus_w_oob", build_iamt_packet(300, 0, 40, 10, 0x00, 6, b"\x00" * 800), 0),
+        ("y_plus_h_oob", build_iamt_packet(0, 170, 10, 10, 0x00, 7, b"\x00" * 200), 0),
+        ("unknown_op_99", build_iamt_packet(0, 0, 0, 0, 0x99, 8, b"hello"), 5),
+        ("lzo_random", build_iamt_packet(0, 0, 16, 16, 0x01, 9, bytes(range(64))), 64),
+        ("lzo_oob_backref", build_iamt_packet(0, 0, 16, 16, 0x01, 10, b"\x01ABCD\xFF\xFF\x11\x00\x00"), 10),
+        ("lzo_missing_eof", build_iamt_packet(0, 0, 4, 4, 0x01, 11, _lzo1x_encode_literal(b"\x00" * 32)[:-3]), 33),
+        ("lzo_runaway_len", build_iamt_packet(0, 0, 4, 4, 0x01, 12, b"\x00\x00\x00\x00\xFF\x11\x00\x00"), 8),
+        ("lzo_wrong_out_sz", build_iamt_packet(0, 0, 8, 8, 0x01, 13, _lzo1x_encode_literal(b"\x00" * 32)), 36),
+        ("cfg_too_big", build_iamt_packet(0, 0, 0, 0, 0x04, 14, b"\x00" * 100), 100),
+    ]
+    for name, pkt, h16 in bad_cases:
+        emu.send_iamt(pkt, hdr_u16=h16)
+        assert emu.periph.reset_requested is False, f"Crash/reset on fuzz case {name}!"
+
+    emu.run_ms(100)
+    # Screen must be completely untouched by all garbage packets
+    assert _mean_abs_diff(emu.get_image(), baseline) == 0.0
+    assert emu.periph.qspi.erase_count == 0
+    assert emu.periph.qspi.program_count == 0
+    assert emu.upload_overlay_events == []
+
+    # Valid frame right after fuzzing must still render cleanly
+    blue_rect = _rgb565_le(0x00, 0x44, 0xFF) * (60 * 60)
+    emu.send_iamt(build_iamt_packet(130, 56, 60, 60, 0x00, 15, blue_rect), outer_w=60, outer_h=60)
+    emu.run_ms(100)
+    px = emu.get_image().getpixel((160, 86))
+    assert px[2] > 200 and px[0] < 30, f"Post-fuzz valid frame failed: {px}"
+
+
+def test_gate2_1000_consecutive_iamt_updates(live_fw_bytes: bytes) -> None:
+    """1,000 consecutive IAMT dirty-rect updates: 0 QSPI writes, 0 Loading..., stable heap."""
+    emu = _boot_live(live_fw_bytes)
+    _select_live_theme(emu)
+    emu.periph.qspi.reset_counters()
+    emu.upload_overlay_events.clear()
+    heap_start = _heap_end(emu)
+
+    for i in range(1000):
+        x = (i * 13) % (LCD_WIDTH - 16)
+        y = (i * 7) % (LCD_HEIGHT - 4)
+        col = _rgb565_le((i * 5) & 0xFF, (i * 9) & 0xFF, (i * 17) & 0xFF)
+        if i % 2 == 0:
+            pkt = build_iamt_packet(x, y, 8, 2, 0x00, i & 0xFF, col * 16)
+            emu.send_iamt(pkt, outer_w=8, outer_h=2)
+        else:
+            comp = _lzo1x_encode_rle_match(col, 16)
+            pkt = build_iamt_packet(x, y, 8, 2, 0x01, i & 0xFF, comp)
+            emu.send_iamt(pkt, outer_w=8, outer_h=2, hdr_u16=len(comp))
+        if i % 100 == 99:
+            emu.run_ms(20, step_ms=20, insns_per_step=100_000)
+
+    emu.run_ms(100)
+    assert emu.periph.reset_requested is False
+    assert emu.periph.qspi.erase_count == 0
+    assert emu.periph.qspi.program_count == 0
+    assert emu.upload_overlay_events == []
+    assert _heap_end(emu) == heap_start, (
+        f"Heap changed during 1,000 streaming updates: 0x{heap_start:08X} -> 0x{_heap_end(emu):08X}"
+    )
+    assert _mean_abs_diff(emu.get_image(), Image.new("RGB", (LCD_WIDTH, LCD_HEIGHT), (0, 0, 0))) > 1.0

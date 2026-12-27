@@ -76,6 +76,36 @@ def _to_bcd(v: int) -> int:
     return ((v // 10) << 4) | (v % 10)
 
 
+def crc16_ccitt_false(data: bytes) -> int:
+    """CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF)."""
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc
+
+
+def build_iamt_packet(
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    op: int,
+    seq: int,
+    payload: bytes = b"",
+    *,
+    crc_override: int | None = None,
+) -> bytes:
+    """Build a 12-byte inner IAMT header + payload with CRC-16/CCITT-FALSE."""
+    hdr10 = struct.pack("<HHHHBB", x & 0xFFFF, y & 0xFFFF, w & 0xFFFF, h & 0xFFFF, op & 0xFF, seq & 0xFF)
+    crc = crc16_ccitt_false(hdr10 + payload) if crc_override is None else (crc_override & 0xFFFF)
+    return hdr10 + struct.pack("<H", crc) + payload
+
+
 class QK80PLCEmulator:
     """Emulates the QK80 MK2 AT32F435 PLC firmware inside Unicorn."""
 
@@ -86,6 +116,7 @@ class QK80PLCEmulator:
         *,
         auto_handshake: bool = True,
         on_flush=None,
+        route_faults_to_vector: bool = False,
     ) -> None:
         if fw_bytes is None:
             path = Path(fw_path) if fw_path else DEFAULT_STOCK_PLC_BIN
@@ -107,6 +138,8 @@ class QK80PLCEmulator:
         self._booted = False
         self._stop_on_superloop = False
         self._auto_handshake = auto_handshake
+        self.route_faults_to_vector = route_faults_to_vector
+        self.fault_vector_hits = 0
 
         # Track upload overlay state & trace logs
         self.upload_overlay_events: list[int] = []
@@ -263,6 +296,9 @@ class QK80PLCEmulator:
                 raise self.mem.trap_error from exc
             if self.periph.reset_requested:
                 return
+            if self.route_faults_to_vector and self.fault_vector_hits == 0:
+                self.trigger_hardfault()
+                return
             bad_pc = self.uc.reg_read(UC_ARM_REG_PC)
             raise RuntimeError(
                 f"Unicorn error at PC=0x{bad_pc:08X}: {exc} "
@@ -270,6 +306,106 @@ class QK80PLCEmulator:
             ) from exc
         if self.mem.trap_error is not None:
             raise self.mem.trap_error
+
+    def trigger_hardfault(self, *, slot: int = 3, max_insns: int = 10_000) -> None:
+        """Vector directly to core fault handler slot (3=HardFault..6=UsageFault)."""
+        self.fault_vector_hits += 1
+        vec = struct.unpack_from("<I", self.fw_bytes, slot * 4)[0]
+        self.uc.reg_write(UC_ARM_REG_PC, vec | 1)
+        try:
+            self.uc.emu_start(vec | 1, 0xFFFFFFFE, count=max_insns)
+        except UcError as exc:
+            if self.mem.trap_error is not None:
+                raise self.mem.trap_error from exc
+            if self.periph.reset_requested:
+                return
+            raise
+
+    def warm_reset(self, *, preserve_bpr: bool = True, preserve_eeconfig: bool = True) -> None:
+        """Perform a Cortex-M4 system reset preserving ERTC BPR registers & eeconfig flash."""
+        bpr_saved = list(self.periph.ertc_bpr) if preserve_bpr else [0] * 20
+        ee_saved = bytes(self.uc.mem_read(0x080FE800, 0x1800)) if preserve_eeconfig else (b"\xFF" * 0x1800)
+        qspi_pages = self.periph.qspi.pages
+
+        # Clear SRAM and reset volatile state
+        self.uc.mem_write(0x20000000, b"\x00" * 0x80000)
+        self.uc.mem_write(0x080FE800, ee_saved)
+        self.periph.ertc_bpr = bpr_saved
+        self.periph.bpr5_write_bpwen = None
+        self.periph.bpr_writes.clear()
+        for reg_dict in self.periph.regs.values():
+            reg_dict.clear()
+        self.periph.flash_ctrl = 0
+        self.periph.flash_addr = 0
+        self.periph.flash_ctrl2 = 0
+        self.periph.flash_addr2 = 0
+        self.periph.wdt_enabled = False
+        self.periph.wdt_unlocked = False
+        self.periph.wdt_div = 0
+        self.periph.wdt_rld = 0xFFF
+        self.periph.wdt_expired = False
+        self.periph.wdt_deadline_ms = 0
+        self.periph.i2c2_addr = 0
+        self.periph.i2c2_tx.clear()
+        self.periph.i2c2_rx.clear()
+        self.periph.i2c2_rx_pos = 0
+        self.periph.reset_requested = False
+        self.periph.reset_reason = ""
+        self.periph.aircr_value = 0
+        self.periph.uart_tx_buf.clear()
+        self.periph.uart_tx_frames.clear()
+        self.periph.uart_tx_raw.clear()
+        self.periph.qspi.pages = qspi_pages
+        self.periph.lcd.fb[:] = b"\x00" * len(self.periph.lcd.fb)
+        self.periph.lcd.x1 = 0
+        self.periph.lcd.y1 = 0
+        self.periph.lcd.x2 = LCD_WIDTH - 1
+        self.periph.lcd.y2 = LCD_HEIGHT - 1
+        self.periph.lcd.flush_count = 0
+        self.periph.virtual_ms = 0
+        self.mem.trap_error = None
+        self.mem.eeconfig_program_enabled = False
+        self._rx_queue.clear()
+        self._in_isr = False
+        self._saved_ctx = None
+        self._booted = False
+        self._stop_on_superloop = False
+        self.fault_vector_hits = 0
+        self.upload_overlay_events.clear()
+        self._reset_cpu()
+
+    def send_iamt(
+        self,
+        inner: bytes,
+        *,
+        outer_w: int = 320,
+        outer_h: int = 173,
+        hdr_u16: int = 0,
+        frame_idx: int = 0,
+        send_commit: bool = True,
+    ) -> None:
+        """Send an IAMT (type=0x80) SRAM-only packet via stock Master's 0x50 -> 0x52 -> 0x53 flow."""
+        p50 = struct.pack("<BHHHH", 0x80, hdr_u16 & 0xFFFF, 0, outer_w & 0xFFFF, outer_h & 0xFFFF)
+        self.send_uart(0x50, p50)
+        self.pump_uart(insns_per_frame=60_000)
+
+        total_chunks = (len(inner) + 63) // 64
+        for i in range(total_chunks):
+            chunk = inner[i * 64:(i + 1) * 64]
+            p52 = struct.pack("<HH", frame_idx & 0xFFFF, i & 0xFFFF) + chunk
+            self.send_uart(0x52, p52)
+            self.pump_uart(insns_per_frame=50_000)
+
+        if send_commit:
+            tx_before = len(self.periph.uart_tx_frames)
+            self.send_uart(0x53, b"")
+            self.pump_uart(insns_per_frame=200_000)
+            for _ in range(30):
+                if self.periph.reset_requested:
+                    break
+                if any(cmd == 0x53 for cmd, _ in self.periph.uart_tx_frames[tx_before:]):
+                    break
+                self._run_slice(200_000)
 
     def boot(self, max_insns: int = 50_000_000) -> None:
         """Boot firmware until it reaches the main superloop."""
@@ -279,9 +415,18 @@ class QK80PLCEmulator:
             pc = self.uc.reg_read(UC_ARM_REG_PC)
             raise RuntimeError(f"Firmware did not reach superloop (stuck at PC=0x{pc:08X})")
         if self._auto_handshake:
+            # On warm resets (ERTC->BPR0 == 0x1234), wait until PLC UART-ready flag
+            # (0x200011F2) is set before sending the 0x20 handshake & 0x25 status sync.
+            for _ in range(10):
+                if self.uc.mem_read(0x200011F2, 1)[0] != 0:
+                    break
+                self.run_ms(50, step_ms=25, insns_per_step=150_000)
             self.send_uart(0x20, b"")
+            self.pump_uart(insns_per_frame=100_000)
+            self.run_ms(100, step_ms=50, insns_per_step=200_000)
             self.send_uart(0x25, bytes([0, 100, 0, 0, 0]))  # USB mode, 100% bat, no charge, no locks, Win
-            self.run_ms(300)
+            self.pump_uart(insns_per_frame=100_000)
+            self.run_ms(250, step_ms=50, insns_per_step=250_000)
 
     def run_ms(self, ms: int, *, step_ms: int = 10, insns_per_step: int = 300_000) -> None:
         """Advance virtual time by ``ms`` while pumping the superloop."""

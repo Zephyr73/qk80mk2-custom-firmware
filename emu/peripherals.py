@@ -331,15 +331,13 @@ class Peripherals:
         self._map_mmio("dbg", 0xE0001000, 0x1000, self._generic_read("nvic"), self._generic_write("nvic"))
 
     def _generic_read(self, name: str):
-        store = self.regs[name]
         def cb(uc, off, size, ud):
-            return store.get(off, 0)
+            return self.regs[name].get(off, 0)
         return cb
 
     def _generic_write(self, name: str):
-        store = self.regs[name]
         def cb(uc, off, size, val, ud):
-            store[off] = val
+            self.regs[name][off] = val
         return cb
 
     def _tmr_read(self, uc, off, size, ud):
@@ -509,17 +507,15 @@ class Peripherals:
         self.regs["spi2"][off] = val
 
     def _dma_read(self, name: str):
-        store = self.regs[name]
         def cb(uc, off, size, ud):
             if off == 0x00:  # STS: report transfer complete on all channels
                 return 0x0FFFFFFF
-            return store.get(off, 0)
+            return self.regs[name].get(off, 0)
         return cb
 
     def _dma_write(self, name: str):
-        store = self.regs[name]
         def cb(uc, off, size, val, ud):
-            store[off] = val
+            self.regs[name][off] = val
         return cb
 
     def _usart3_read(self, uc, off, size, ud):
