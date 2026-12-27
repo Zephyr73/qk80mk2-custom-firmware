@@ -14,6 +14,7 @@ from emu import QK80PLCEmulator
 from emu.machine import (
     KEY_BKSP,
     KEY_ESC,
+    KEY_SCR_HOME,
     KEY_SPACE,
     build_iamt_packet,
 )
@@ -479,3 +480,56 @@ def test_gate2_1000_consecutive_iamt_updates(live_fw_bytes: bytes) -> None:
         f"Heap changed during 1,000 streaming updates: 0x{heap_start:08X} -> 0x{_heap_end(emu):08X}"
     )
     assert _mean_abs_diff(emu.get_image(), Image.new("RGB", (LCD_WIDTH, LCD_HEIGHT), (0, 0, 0))) > 1.0
+
+
+def test_gate2_hardware_theme_button_with_abkt(live_fw_bytes: bytes) -> None:
+    """Hardware theme button (KEY_SCR_HOME) cycles 1..5..1 cleanly even with ABKT in QSPI."""
+    from tests.test_gate1_stock import _build_quadrant_abkt
+
+    emu = _boot_live(live_fw_bytes, route_faults=True)
+    emu.send_abkt(_build_quadrant_abkt())
+    emu.run_ms(600, step_ms=100, insns_per_step=400_000)
+    assert emu.get_current_theme_id() == 1
+
+    # Press KEY_SCR_HOME 10 times: must cycle 2,3,4,5,1,2,3,4,5,1 with zero fault & safe heap
+    themes: list[int] = []
+    heaps: list[int] = []
+    for _ in range(10):
+        emu.press_key(*KEY_SCR_HOME)
+        emu.run_ms(500, step_ms=100, insns_per_step=300_000)
+        themes.append(emu.get_current_theme_id())
+        heaps.append(_heap_end(emu))
+        assert emu.fault_vector_hits == 0, f"Fault hit during SCR_HOME cycle: themes={themes}"
+        assert emu.periph.reset_requested is False, f"Reset during SCR_HOME cycle: themes={themes}"
+
+    print("SCR_HOME themes:", themes)
+    print("SCR_HOME heaps :", [hex(h) for h in heaps])
+    assert themes == [2, 3, 4, 5, 1, 2, 3, 4, 5, 1]
+    assert max(heaps) < 0x20070000, f"Heap surged too high during SCR_HOME cycle: max=0x{max(heaps):08X}"
+
+    # Enter Live via SCR_HOME (1 -> 2 -> 3 -> 4 -> 5), stream a valid IAMT frame, then switch straight to Default+ABKT
+    for _ in range(4):
+        emu.press_key(*KEY_SCR_HOME)
+        emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    assert emu.get_current_theme_id() == 5
+
+    raw_bg = _rgb565_le(0x10, 0x20, 0x40) * (LCD_WIDTH * LCD_HEIGHT)
+    emu.send_iamt(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 1, raw_bg))
+    emu.run_ms(200, step_ms=50, insns_per_step=300_000)
+
+    emu.press_key(*KEY_SCR_HOME)
+    emu.run_ms(800, step_ms=100, insns_per_step=400_000)
+    assert emu.get_current_theme_id() == 1
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False
+    assert _heap_end(emu) < 0x20070000, f"Heap surged leaving streamed Live -> Default+ABKT: 0x{_heap_end(emu):08X}"
+
+    img = emu.get_image()
+    tl = img.getpixel((120, 40))
+    tr = img.getpixel((280, 40))
+    bl = img.getpixel((40, 130))
+    br = img.getpixel((280, 130))
+    assert tl[0] > 200 and tl[1] < 40 and tl[2] < 40, f"ABKT TL should be Red, got {tl}"
+    assert tr[1] > 200 and tr[0] < 40 and tr[2] < 40, f"ABKT TR should be Green, got {tr}"
+    assert bl[2] > 200 and bl[0] < 40 and bl[1] < 40, f"ABKT BL should be Blue, got {bl}"
+    assert br[0] > 200 and br[1] > 200 and br[2] < 40, f"ABKT BR should be Yellow, got {br}"

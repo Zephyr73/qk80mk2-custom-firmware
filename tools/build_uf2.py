@@ -48,6 +48,7 @@ EXPECTED_STOCK_BYTES: dict[int, tuple[bytes, str]] = {
     0x080312F8: (bytes.fromhex("fff7f0fb"), "bl 0x08030ADC -> bl hook_themes_menu_finish"),
     0x08030C4C: (bytes.fromhex("e9f76efe"), "bl 0x0801A92C -> bl hook_theme_create_obj"),
     0x0802AADC: (bytes.fromhex("1a70"), "keep current_theme_id (5) in wxa_set_theme_palette default branch"),
+    0x080317D6: (bytes.fromhex("04"), "Hardware theme button max 4 -> 5"),
 }
 
 
@@ -302,6 +303,7 @@ def build_live_firmware(*, verbose: bool = True) -> tuple[Path, Path]:
     write_patch(0x080312F8, encode_thumb_branch(0x080312F8, syms["hook_themes_menu_finish"], link=True))
     write_patch(0x08030C4C, encode_thumb_branch(0x08030C4C, syms["hook_theme_create_obj"], link=True))
     write_patch(0x0802AADC, bytes.fromhex("00bf"))  # nop: preserve current_theme_id == 5
+    write_patch(0x080317D6, bytes([5]))  # hardware theme button cycles 1..5 -> 1
 
     allowed_ranges = [(addr, len(exp), desc) for addr, (exp, desc) in EXPECTED_STOCK_BYTES.items()]
     diffs = audit_diff(stock, bytes(patched), allowed_ranges)

@@ -101,6 +101,7 @@ typedef struct {
 /* Stock LVGL & wxa_* functions */
 #define lv_obj_class_create_obj THUMB_FN(void *(*)(const lv_obj_class_t *, void *), 0x0801A92Cu)
 #define lv_obj_class_init_obj   THUMB_FN(void (*)(void *), 0x0801F9F0u)
+#define lv_obj_event_base       THUMB_FN(uint8_t (*)(const lv_obj_class_t *, void *), 0x0801AA2Au)
 #define lv_obj_invalidate       THUMB_FN(void (*)(void *), 0x0801C014u)
 #define lv_obj_add_flag         THUMB_FN(void (*)(void *, uint32_t), 0x0801D164u)
 #define lv_obj_clear_flag       THUMB_FN(void (*)(void *, uint32_t), 0x0801D1F4u)

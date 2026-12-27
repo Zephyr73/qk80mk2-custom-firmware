@@ -56,39 +56,10 @@ static void *create_styled_label(void *parent, const char *text, const void *fon
     return lbl;
 }
 
-static void wxa_live_page_ctor(const lv_obj_class_t *class_p, void *obj) {
-    (void)class_p;
-    if (!obj) return;
-
-    wxa_obj_set_fullscreen(obj);
-
-    /* Dynamically allocate 110 KB active canvas + 112 KB staging buffer ONLY while Live is active.
-     * Ensures 0 extra RAM usage on stock themes (Default/Code/Meow/Eva). */
-    g_live_canvas  = (uint8_t *)stock_malloc(LIVE_CANVAS_BYTES);
-    g_live_staging = (uint8_t *)stock_malloc(LIVE_STAGING_SIZE);
-    if (g_live_canvas) {
-        stock_memset(g_live_canvas, 0, LIVE_CANVAS_BYTES);
-    }
-
-    g_live_page_obj       = obj;
-    g_live_stream_active  = 0u;
-    g_live_disconnected   = 0u;
-    g_live_last_pkt_ms    = stock_rtc_get_ms();
-    g_live_last_clock_sec = 0xFFFFFFFFu;
-
-    /* Create clean native LVGL standby labels */
-    g_live_title_lbl  = create_styled_label(obj, "LIVE DISPLAY", STOCK_FONT_21, lv_color_make(0xE6, 0xED, 0xF3), -34);
-    g_live_status_lbl = create_styled_label(obj, g_live_custom_status, STOCK_FONT_16, lv_color_make(0x8B, 0x94, 0x9E), 2);
-
-    uint32_t now_sec = (uint32_t)stock_rtc_get_unix_time();
-    char clock_buf[9];
-    format_hhmmss(now_sec, clock_buf);
-    g_live_clock_lbl  = create_styled_label(obj, clock_buf, STOCK_FONT_16, lv_color_make(0x58, 0xA6, 0xFF), 36);
-    g_live_last_clock_sec = now_sec;
-}
-
-static void wxa_live_page_dtor(const lv_obj_class_t *class_p, void *obj) {
-    (void)class_p;
+/* Synchronous release callback invoked by wxa_page_on_pause() (0x0802AB58)
+ * BEFORE lv_obj_del_async() and BEFORE the next theme's constructor runs.
+ * Frees staging then canvas (LIFO) so peak SRAM never overlaps Default+ABKT! */
+static void wxa_live_page_on_pause(void *obj) {
     (void)obj;
 
     g_live_page_obj      = NULL;
@@ -98,22 +69,73 @@ static void wxa_live_page_dtor(const lv_obj_class_t *class_p, void *obj) {
     g_live_stream_active = 0u;
     g_live_disconnected  = 0u;
 
-    if (g_live_canvas) {
-        stock_free(g_live_canvas);
-        g_live_canvas = NULL;
-    }
     if (g_live_staging) {
         stock_free(g_live_staging);
         g_live_staging = NULL;
     }
+    if (g_live_canvas) {
+        stock_free(g_live_canvas);
+        g_live_canvas = NULL;
+    }
+}
+
+static void wxa_live_page_ctor(const lv_obj_class_t *class_p, void *obj) {
+    (void)class_p;
+    if (!obj) return;
+
+    /* Register synchronous pause hook matching stock wxa_page_on_pause (0x0802AB58) */
+    *((uint8_t *)obj + 0x30u) = 0u;
+    *(void (**)(void *))((uint8_t *)obj + 0x2Cu) = wxa_live_page_on_pause;
+
+    wxa_obj_set_fullscreen(obj);
+
+    g_live_page_obj       = obj;
+    g_live_stream_active  = 0u;
+    g_live_disconnected   = 0u;
+    g_live_last_pkt_ms    = stock_rtc_get_ms();
+    g_live_last_clock_sec = 0xFFFFFFFFu;
+
+    /* Create the 3 small standby labels BEFORE allocating the 224 KB buffers so
+     * canvas+staging sit at the top of the heap and return cleanly on pause. */
+    g_live_title_lbl  = create_styled_label(obj, "LIVE DISPLAY", STOCK_FONT_21, lv_color_make(0xE6, 0xED, 0xF3), -34);
+    g_live_status_lbl = create_styled_label(obj, g_live_custom_status, STOCK_FONT_16, lv_color_make(0x8B, 0x94, 0x9E), 2);
+
+    uint32_t now_sec = (uint32_t)stock_rtc_get_unix_time();
+    char clock_buf[9];
+    format_hhmmss(now_sec, clock_buf);
+    g_live_clock_lbl  = create_styled_label(obj, clock_buf, STOCK_FONT_16, lv_color_make(0x58, 0xA6, 0xFF), 36);
+    g_live_last_clock_sec = now_sec;
+
+    /* Dynamically allocate 110 KB active canvas + 112 KB staging buffer ONLY while Live is active.
+     * Ensures 0 extra RAM usage on stock themes (Default/Code/Meow/Eva). */
+    g_live_canvas  = (uint8_t *)stock_malloc(LIVE_CANVAS_BYTES);
+    g_live_staging = (uint8_t *)stock_malloc(LIVE_STAGING_SIZE);
+    if (g_live_canvas) {
+        stock_memset(g_live_canvas, 0, LIVE_CANVAS_BYTES);
+    }
+}
+
+static void wxa_live_page_dtor(const lv_obj_class_t *class_p, void *obj) {
+    (void)class_p;
+    /* Idempotent safety net in case deleted without calling wxa_page_on_pause() */
+    wxa_live_page_on_pause(obj);
 }
 
 static void wxa_live_page_event(const lv_obj_class_t *class_p, void *e) {
     (void)class_p;
     if (!e) return;
 
+    if (lv_obj_event_base(&wxa_live_page_class, e) != 1u) {
+        return;
+    }
+
     uint16_t code = (*(const uint16_t *)((const uint8_t *)e + 8)) & 0x7FFFu;
     if (code != LV_EVENT_DRAW_MAIN) {
+        return;
+    }
+
+    const uint8_t *target = *(const uint8_t * const *)e;
+    if (!target || target[0x30u] != 0u) {
         return;
     }
 
