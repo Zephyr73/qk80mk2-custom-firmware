@@ -12,6 +12,8 @@ extern uint8_t __custom_bss_start[];
 extern uint8_t __custom_bss_end[];
 
 static uint32_t g_boot_start_ms;
+static uint32_t g_last_wdt_feed_ms;
+static uint32_t g_last_live_tick_ms;
 static uint8_t  g_boot_ts_init;
 static uint8_t  g_boot_healthy;
 
@@ -84,13 +86,22 @@ void hook_early_boot_wdt(void) {
 void hook_superloop_tick(void *dev) {
     (void)dev;
 
-    /* Feed the watchdog every superloop iteration */
-    WDT_CMD = WDT_CMD_RELOAD;
-
     uint32_t now = stock_rtc_get_ms();
+
+    /* Time-based rate limiting for WDT feed and Live housekeeping.
+     * On AT32F435, writing WDT_CMD (0x40003000) synchronizes into the slow ~40 kHz
+     * LICK domain (up to ~100-125 us per write). Writing it every superloop pass
+     * starves key scanning, menu navigation, and theme switching on real hardware.
+     * Feed WDT at 4 Hz (every 250 ms — 16x margin inside the 4 s timeout). */
     if (!g_boot_ts_init) {
-        g_boot_start_ms = now;
-        g_boot_ts_init = 1u;
+        g_boot_start_ms     = now;
+        g_last_wdt_feed_ms  = now;
+        g_last_live_tick_ms = now;
+        g_boot_ts_init      = 1u;
+        WDT_CMD = WDT_CMD_RELOAD;
+    } else if ((uint32_t)(now - g_last_wdt_feed_ms) >= 250u) {
+        g_last_wdt_feed_ms = now;
+        WDT_CMD = WDT_CMD_RELOAD;
     }
 
     uint32_t elapsed = now - g_boot_start_ms;
@@ -115,6 +126,9 @@ void hook_superloop_tick(void *dev) {
         }
     }
 
-    /* Periodic Live theme housekeeping (idle timeout + clock refresh) */
-    live_page_tick(now);
+    /* Periodic Live theme housekeeping (idle timeout + clock refresh) at 10 Hz */
+    if ((uint32_t)(now - g_last_live_tick_ms) >= 100u) {
+        g_last_live_tick_ms = now;
+        live_page_tick(now);
+    }
 }

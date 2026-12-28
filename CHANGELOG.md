@@ -30,6 +30,28 @@ Example: **`v1.1.1-live.1.1.0`**
 
 ---
 
+## [v1.1.1-live.1.1.1] - 2026-12-27
+
+**Source Base:** QK80 MK2 PLC `v1.1.1` (`2025-03-21`, raw `.bin` SHA-256 `bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603`) · **Custom Patch:** `live.1.1.1` · **Release UF2:** `qk80mk2_plc_v1.1.1-live.1.1.1.uf2`
+
+### Fixed
+- **Input, menu & theme-switching lag on AT32F435 hardware:** `hook_superloop_tick()` previously wrote `WDT_CMD = 0xAAAA` (`0x40003000`) and called `live_page_tick()` on every superloop pass (thousands of times per second). Each AT32F435 `WDT_CMD` write synchronizes into the slow ~40 kHz `LICK` clock domain, starving key scanning, menu entry/exit, navigation, and rapid theme switching.
+  - Rate-limited `WDT_CMD = WDT_CMD_RELOAD` to **4 Hz** (`>= 250 ms` via unsigned elapsed check against `stock_rtc_get_ms()`, with an immediate reload on the first superloop pass) — preserving a 16× safety margin inside the 4 s watchdog timeout.
+  - Rate-limited `live_page_tick(now)` to **10 Hz** (`>= 100 ms`).
+  - Kept the 2 s `ERTC->BPR6` clear and 3 s early rescue combo (`Esc + Backspace + Space`) checked cleanly on boot.
+  - Confirmed stock-like responsiveness on physical QK80 MK2 hardware.
+
+### Technical Details
+- **Whitelisted stock diffs:** `43` changed bytes across `17` contiguous ranges (Master `nRF52840` stays 100% stock; zero new patch sites).
+- **Custom extension (`live_ext`):** `4,140 B` @ `0x080B6800` · **Static `.bss`:** `124 B` @ `0x2007A000` (`+8 B` for `g_last_wdt_feed_ms` and `g_last_live_tick_ms`) · **`SIZEOF(.data)`:** `0 B`.
+
+### Verification
+- `tools/build_uf2.py --release`: 0 unexpected stock diffs, UF2 round-trip OK, embedded tag `QK80MK2_LIVE_FW=v1.1.1-live.1.1.1` verified.
+- Unicorn WDT reload rate: reduced from ~8,000 reloads/s to **4 reloads / 1,000 ms idle** (**2 reloads across 5 rapid theme taps**).
+- Full Gate 1–3 regression & 30-minute virtual-time soak suite (`pytest -v -s`): **21/21 passed**.
+
+---
+
 ## [v1.1.1-live.1.1.0] - 2026-12-27
 
 **Source Base:** QK80 MK2 PLC `v1.1.1` (`2025-03-21`, raw `.bin` SHA-256 `bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603`) · **Custom Patch:** `live.1.1.0` · **Release UF2:** `qk80mk2_plc_v1.1.1-live.1.1.0.uf2` (published on [GitHub Releases](https://github.com/Zephyr73/qk80mk2-custom-firmware/releases/tag/v1.1.1-live.1.1.0); or staged locally into gitignored `releases/` via `tools/build_uf2.py --release`)
