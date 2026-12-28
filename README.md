@@ -27,11 +27,8 @@ Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD micro
 
 If you just want to flash and use the `"Live"` theme without installing a compiler:
 
-1. Download **`qk80mk2_plc_v1.1.1-live.1.1.1.uf2`** and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/Zephyr73/qk80mk2-custom-firmware/releases/latest)** (current version **`v1.1.1-live.1.1.1`** — stock PLC `v1.1.1` + custom patch `live.1.1.1`; see [`CHANGELOG.md`](CHANGELOG.md)):
-   ```text
-   SHA-256: 79935d9298f45ffa3794f7d1e318c922574a82a7533c0107b1e92e96c2303ff2
-   ```
-   Verify locally (or inspect the embedded version tag inside any `.uf2`/`.bin`):
+1. Download **`qk80mk2_plc_v1.1.1-live.1.1.1.uf2`** and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/Zephyr73/qk80mk2-custom-firmware/releases/latest)** (current version **`v1.1.1-live.1.1.1`** — stock PLC `v1.1.1` + custom patch `live.1.1.1`; see [`CHANGELOG.md`](CHANGELOG.md)).
+   Verify the downloaded `.uf2` against the `SHA256SUMS.txt` attached to the release (CI builds on Linux `gcc-arm-none-eabi`, so hashes from local builds with a different GCC version may differ), or inspect the embedded version tag inside any `.uf2`/`.bin`:
    ```powershell
    Get-FileHash qk80mk2_plc_v1.1.1-live.1.1.1.uf2 -Algorithm SHA256
    .venv\Scripts\python.exe tools/build_uf2.py --inspect qk80mk2_plc_v1.1.1-live.1.1.1.uf2
@@ -42,6 +39,11 @@ If you just want to flash and use the `"Live"` theme without installing a compil
 
 ### Reverting to Official Firmware
 Flash the official QK80 MK2 PLC `v1.1.1` (or newer) `.uf2` via `cfg.qwertykeys.com`. Master MCU, bootloader, Option Bytes, `eeconfig`, and QSPI media are completely unaffected — even if `Live` (`theme_id = 5`) was selected when reverting, stock firmware automatically falls back to `Default`.
+
+### Troubleshooting & Recovery
+- **Plugin can't connect / port busy:** Close `cfg.qwertykeys.com` (and any other serial monitor) and make sure the keyboard is connected over **wired USB** (not 2.4 GHz or Bluetooth).
+- **Screen stuck or boot-looping:** Hold **`Esc + Backspace + Space`** while plugging in the keyboard (during the first 3 s of boot) to jump straight into the vendor OTA bootloader, then re-flash stock `v1.1.1` via `cfg.qwertykeys.com`. After 3 failed boots within 2 s, the 3-strike watchdog parachute also enters the bootloader automatically.
+- **Stuck on `"Waiting for PC stream..."`:** Switch the keyboard to **Themes → Live** and start a plugin from **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)**.
 
 ---
 
