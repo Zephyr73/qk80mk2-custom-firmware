@@ -27,16 +27,16 @@ Custom **5th `"Live"` theme** firmware for the **QK80 MK2** keyboard's LCD micro
 
 If you just want to flash and use the `"Live"` theme without installing a compiler:
 
-1. Download **`qk80mk2_plc_v1.1.1-live.1.1.0.uf2`** and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/Zephyr73/qk80mk2-custom-firmware/releases/latest)** (current version **`v1.1.1-live.1.1.0`** — stock PLC `v1.1.1` + custom patch `live.1.1.0`; see [`CHANGELOG.md`](CHANGELOG.md)):
+1. Download **`qk80mk2_plc_v1.1.1-live.1.1.1.uf2`** and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/Zephyr73/qk80mk2-custom-firmware/releases/latest)** (current version **`v1.1.1-live.1.1.1`** — stock PLC `v1.1.1` + custom patch `live.1.1.1`; see [`CHANGELOG.md`](CHANGELOG.md)):
    ```text
-   SHA-256: f98e745e5919f34f3f02ab45414376a99d8de791988a24cb2e75292e79a60abb
+   SHA-256: 79935d9298f45ffa3794f7d1e318c922574a82a7533c0107b1e92e96c2303ff2
    ```
    Verify locally (or inspect the embedded version tag inside any `.uf2`/`.bin`):
    ```powershell
-   Get-FileHash qk80mk2_plc_v1.1.1-live.1.1.0.uf2 -Algorithm SHA256
-   .venv\Scripts\python.exe tools/build_uf2.py --inspect qk80mk2_plc_v1.1.1-live.1.1.0.uf2
+   Get-FileHash qk80mk2_plc_v1.1.1-live.1.1.1.uf2 -Algorithm SHA256
+   .venv\Scripts\python.exe tools/build_uf2.py --inspect qk80mk2_plc_v1.1.1-live.1.1.1.uf2
    ```
-2. Flash `qk80mk2_plc_v1.1.1-live.1.1.0.uf2` via `cfg.qwertykeys.com` (direct rear USB port, do not unplug mid-update).
+2. Flash `qk80mk2_plc_v1.1.1-live.1.1.1.uf2` via `cfg.qwertykeys.com` (direct rear USB port, do not unplug mid-update).
 3. On the keyboard, open **Themes → Live** (or press the hardware theme-switching button until you see the big-clock screensaver).
 4. Close `cfg.qwertykeys.com` (it holds the USB CDC serial port) and stream a plugin from the companion **[`qk80mk2-plugins`](https://github.com/Zephyr73/qk80mk2-plugins)** repository.
 
@@ -73,7 +73,7 @@ You can also pass `--stock path\to\stock.uf2` or set the `QK80_STOCK_PLC` enviro
 The builder compiles `firmware_src/`, verifies every single modified byte in stock `v1.1.1` against an explicit **43-byte whitelist**, checks the `<= 0xF6800` flash size limit (protecting the 3 × 2 KB `eeconfig` pages at `0x080FE800`), validates UF2 round-trip integrity, and outputs reproducible images:
 - `build/qk80mk2_plc_live.bin`
 - `build/qk80mk2_plc_live.uf2`
-- `build/qk80mk2_plc_v1.1.1-live.1.1.0.uf2`
+- `build/qk80mk2_plc_v1.1.1-live.1.1.1.uf2`
 
 Useful developer flags:
 ```powershell

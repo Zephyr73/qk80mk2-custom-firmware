@@ -38,7 +38,7 @@ This repository contains the **AT32F435 PLC `"Live"` custom firmware**, its **Un
 .venv\Scripts\python.exe tools/build_uf2.py --version
 .venv\Scripts\python.exe tools/build_uf2.py --compile-only
 .venv\Scripts\python.exe tools/build_uf2.py --release
-.venv\Scripts\python.exe tools/build_uf2.py --inspect releases/qk80mk2_plc_v1.1.1-live.1.1.0.uf2
+.venv\Scripts\python.exe tools/build_uf2.py --inspect releases/qk80mk2_plc_v1.1.1-live.1.1.1.uf2
 
 # Interactive 320x172 Unicorn preview
 .venv\Scripts\python.exe -m emu.viewer build/qk80mk2_plc_live.bin

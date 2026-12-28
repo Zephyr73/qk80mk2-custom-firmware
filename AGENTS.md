@@ -23,7 +23,7 @@ Machine-actionable specification for AI coding agents modifying, auditing, or de
 - **Keep `SIZEOF(.data) == 0`:** custom static state lives strictly in `.bss` (`0x2007A000`, zeroed by `hook_early_boot_wdt()`).
 - **Preserve all 3 rescue parachutes** in `firmware_src/rescue.c`:
   1. Stackless `fault_to_bootloader()` on `HardFault`/`MemManage`/`BusFault`/`UsageFault`.
-  2. 4 s Independent Watchdog (`WDT`) + 3-strike boot-loop counter (`ERTC->BPR6`).
+  2. 4 s Independent Watchdog (`WDT`, fed at **4 Hz / `>= 250 ms`**) + 3-strike boot-loop counter (`ERTC->BPR6`).
   3. Early rescue key combo (`Esc + Backspace + Space` during the first 3 s of boot).
 - **Preserve synchronous teardown:** keep `wxa_live_page_on_pause` registered at `[obj + 0x2C]` so `g_live_staging` and `g_live_canvas` free in LIFO order *before* the next theme allocates (avoids `Live → Default+ABKT` heap collision past `0x2007FCE0`).
 - **Preserve strict LZO1X validation:** never invoke stock `lzo1x_decompress` (`0x0803FE2C`) without running `lzo1x_validate()` first, and always enforce the partial-rect staging budget `align4(12 + comp_len) + w*h*2 <= 114,688`.
@@ -50,6 +50,7 @@ Machine-actionable specification for AI coding agents modifying, auditing, or de
 - **Unchecked `lzo1x_decompress` (`0x0803FE2C`):** Always run `lzo1x_validate()` first (exact `0x11 0x00 0x00` EOF + bounds check) and enforce `align4(12 + comp_len) + w*h*2 <= 114,688` for partial rects.
 - **Custom app boot-loop hazard:** Stock `0x080309BC` saves `BIRD`/`ANIM` index in `eeconfig` bits `[8:5]` (`0x080309FA`) for auto-relaunch at boot (`0x0803126A`); leave bits `[8:5]` at `0` for custom apps.
 - **FAP lock:** Never disable AT32F435 FAP via SWD (mass-erases all 1 MB including bootloader).
+- **Keep `WDT_CMD = 0xAAAA` time-throttled:** Writing `WDT_CMD` (`0x40003000`) every superloop pass triggers AT32F435 `APB1`→`LICK` (~40 kHz) sync stalls that lag menus/keys on hardware (invisible in Unicorn). Always throttle by elapsed ms (`>= 250 ms` / 4 Hz, immediate feed on first pass), never by a pass-count divider (fails redraw-heavy steps in the 30-min soak test).
 - **Emulator notes:** `USART3` RX ring has only 3 usable slots (`mod 4`); `eeconfig` flushes after a 4 s debounce; Unicorn 2.1.4 on Windows prints a harmless `faulthandler` trace on teardown.
 
 ## 5. Build, Emulate & Verify Commands
