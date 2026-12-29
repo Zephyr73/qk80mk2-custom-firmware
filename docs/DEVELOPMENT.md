@@ -31,11 +31,11 @@ PLC MCU — Artery AT32F435 (ARM Cortex-M4F, 216 MHz, 1 MB Flash, 512 KB SRAM)
 | Range | Size | Purpose |
 |---|---:|---|
 | `0x08000000..0x08007FFF` | 32 KB | Vendor bootloader (FAP-locked — **NEVER TOUCH**) |
-| `0x08008000..0x080B67FF` | 714,752 B | Stock PLC `v1.1.1` app (only 43 whitelisted bytes patched) |
-| `0x080B6800..0x080FE7FF` | ~288 KB | **Custom extension region** (`live_ext`: currently **4,140 B**) |
+| `0x08008000..0x080B67FF` | 714,752 B | Stock PLC `v1.1.1` app (only 44 whitelisted bytes patched) |
+| `0x080B6800..0x080FE7FF` | ~288 KB | **Custom extension region** (`live_ext`: currently **4,932 B**) |
 | `0x080FE800..0x080FFFFF` | 6 KB | 3 × 2 KB wear-leveled `eeconfig` (**HARD LIMIT: image `<= 0xF6800`**) |
 
-- Current total image size: **`718,892 B` (`0xAF82C`)** — **71.2%** of the `0xF6800` (`1,009,664 B`) hard limit.
+- Current total image size: **`719,684 B` (`0xAFB44`)** — **71.3%** of the `0xF6800` (`1,009,664 B`) hard limit.
 - `Option Bytes / USD` (`0x1FFFC000`): hardware Flash Access Protection (FAP). **Never modify or erase.**
 
 ### Internal SRAM (512 KB: `0x20000000..0x2007FFFF`)
@@ -44,7 +44,7 @@ PLC MCU — Artery AT32F435 (ARM Cortex-M4F, 216 MHz, 1 MB Flash, 512 KB SRAM)
 |---|---|
 | `0x20000000..0x2001EA9F` | Stock globals, LVGL framebuffer `0x20002940` (`110,080 B`), `eeconfig` mirror `0x2000132C`, key matrix `0x20001218`, `current_theme_id` `0x2001E017` |
 | `0x2001EAA0..` | Dynamic C heap (`_sbrk` pointer @ `0x20000950`). Peak on stock `Meow`/`Eva`/`Default+ABKT` ≈ `0x20064ED8` |
-| `0x2007A000..0x2007A07B` | **Static custom `.bss`** (`124 B` only — `ASSERT(SIZEOF(.data) == 0)` in `linker.ld`) |
+| `0x2007A000..0x2007A09B` | **Static custom `.bss`** (`156 B` only — `ASSERT(SIZEOF(.data) == 0)` in `linker.ld`) |
 | `..0x20080000` | Main stack (MSP grows downward from `0x20080000`; measured soak `min_sp = 0x2007F108`) |
 
 ### Dynamic Heap Allocation & Synchronous Pause Hook (Critical!)
@@ -62,22 +62,22 @@ PLC MCU — Artery AT32F435 (ARM Cortex-M4F, 216 MHz, 1 MB Flash, 512 KB SRAM)
 | `linker.ld` | Places `.text`/`.rodata` at `0x080B6800` (288 KB), `.bss` at `0x2007A000` (4 KB), asserts `SIZEOF(.data) == 0`. |
 | `stock_syms.h` | Verified `v1.1.1` ROM/RAM addresses, `lv_obj_class_t`, `wxa_img_dsc_t`, `lv_color_make()` (24-bit **BGR**!), `STOCK_FONT_16` (`0x080488A8`), `STOCK_FONT_47` (`0x0804F190`). |
 | `rescue.c` | Stackless `fault_to_bootloader()`, `hook_early_boot_wdt()` (zeroes custom `.bss`, increments `BPR6`, starts 4 s `WDT`), `hook_superloop_tick()` (feeds `WDT` at 4 Hz / `>= 250 ms`, clears `BPR6` after 2 s, checks `Esc+Bksp+Space` during first 3 s, ticks Live standby/clock at 10 Hz / `>= 100 ms`). |
-| `live_proto.c` | Naked `hook_uart_5x_trampoline` intercepting UART `0x50..0x54` for `type == 0x80` (`IAMT`), 256-entry table CRC-16/CCITT-FALSE, strict bounds-checked `lzo1x_validate()` run **before** stock `lzo1x_decompress` (`0x0803FE2C`), opcode handlers `0x00..0x04`. |
-| `live_page.c` | `wxa_live_page_class` (36 B `lv_obj_class_t`, instance size `0x64`), pure-black `#000000` big-clock screensaver (`STOCK_FONT_47` @ `y=-14`, `STOCK_FONT_16` status @ `y=58`), synchronous `wxa_live_page_on_pause`, `hook_themes_menu_finish`, `hook_theme_create_obj`, `hook_menu_set_theme`, `hook_app_create`. |
+| `live_proto.c` | Naked `hook_uart_5x_trampoline` intercepting UART `0x50..0x54` (`type == 0x80`) and non-blocking `0x57..0x59` (`rows == 49 && fps == 0x80`) for `IAMT`, 256-entry table CRC-16/CCITT-FALSE, strict bounds-checked `lzo1x_validate()` run **before** stock `lzo1x_decompress` (`0x0803FE2C`), partial-rect `lv_obj_invalidate_area()` (`0x0801BECC`), opcode handlers `0x00..0x04`. |
+| `live_page.c` | `wxa_live_page_class` (36 B `lv_obj_class_t`, instance size `0x64`), pure-black `#000000` big-clock screensaver (`STOCK_FONT_47` `#EFEFEF` @ `y=-14`, `STOCK_FONT_16` `#848484` status @ `y=58`), synchronous `wxa_live_page_on_pause`, all-or-nothing SRAM allocation, monochrome greyscale menu palette (`#101010`/`#E7E7E7`/`#383838`) via `hook_set_theme_palette_trampoline` (`0x0802A9EC`), `hook_themes_menu_finish`, `hook_theme_create_obj`, `hook_app_create`. |
 
 ---
 
-## 4. Complete 43-Byte Stock Patch Whitelist (`tools/build_uf2.py`)
+## 4. Complete 44-Byte Stock Patch Whitelist (`tools/build_uf2.py`)
 
 `tools/build_uf2.py` asserts every original byte matches stock `v1.1.1` before patching and **fails the build** if even 1 unexpected byte changes below `0x080B6800`:
 
 | Address | Bytes | Change | Purpose |
 |---|---:|---|---|
 | `0x0800800C..0x0800801B` | 12 | `HardFault`/`MemManage`/`BusFault`/`UsageFault` vectors → `fault_to_bootloader \| 1` | Stackless crash-to-bootloader parachute |
-| `0x08016DE6..0x08016DE9` | 2 | `bl 0x080193EA` → `bl hook_early_boot_wdt` | Init `.bss`, 4 s `WDT`, 3-strike `BPR6` |
-| `0x08017934..0x08017937` | 4 | `sub.w r2,r3,#0x50` → `b.w hook_uart_5x_trampoline` | Intercept `IAMT` (`type=0x80`) before QSPI |
-| `0x0802AADC..0x0802AADD` | 2 | `strb r2,[r3]` → `nop` (`00bf`) | Stop `wxa_set_theme_palette(>4)` resetting theme `5` to `0` |
-| `0x08030922..0x08030925` | 4 | `bl 0x0802A9EC` → `bl hook_menu_set_theme` | Free Live SRAM buffers synchronously when switching themes via Menu |
+| `0x0801669C..0x0801669D` | 2 | `movs r3,#0` (`0023`) → `mov r3,r2` (`1346`) | Fix stock `v1.1.1` `eeconfig` 3-page boot bug (load `pg0`/`pg1` when `pg2` is erased) |
+| `0x08016DE6..0x08016DE9` | 3 | `bl 0x080193EA` → `bl hook_early_boot_wdt` | Init `.bss`, 4 s `WDT`, 3-strike `BPR6` |
+| `0x08017934..0x08017937` | 4 | `sub.w r2,r3,#0x50` → `b.w hook_uart_5x_trampoline` | Intercept `IAMT` (`0x50..0x54` & non-blocking `0x57..0x59`) before QSPI |
+| `0x0802A9EC..0x0802A9EF` | 4 | `wxa_set_theme_palette` entry → `b.w hook_set_theme_palette_trampoline` | Apply Live monochrome greyscale menu palette (`#101010`/`#E7E7E7`/`#383838`), preserve `theme_id=5`, and free Live SRAM buffers on every switch to `1..4` |
 | `0x08030A94..0x08030A97` | 4 | `bl 0x080309BC` → `bl hook_app_create` | Free Live SRAM buffers synchronously before launching apps (`BIRD`/`ANIM`) |
 | `0x08030C4C..0x08030C4F` | 4 | `bl lv_obj_class_create_obj` → `bl hook_theme_create_obj` | Route `theme_id == 5` to `wxa_live_page_class` |
 | `0x0803128C`, `0x080312A0`, `0x080312A4` | 3 × 1 | `04` → `05` | Themes menu item count & clamp |
@@ -85,7 +85,7 @@ PLC MCU — Artery AT32F435 (ARM Cortex-M4F, 216 MHz, 1 MB Flash, 512 KB SRAM)
 | `0x080317D6` | 1 | `04` → `05` (`cmp r5, #5`) | Hardware theme button cycles `1..5..1` |
 | `0x08047BA0..0x08047BA3` | 3 | `0x0803D093` → `hook_superloop_tick \| 1` | Feed `WDT`, rescue combo, Live tick |
 
-*(Contiguous diff count reports 43 changed bytes across 17 ranges because high bytes of some words/vectors match stock.)*
+*(Contiguous diff count reports 44 changed bytes across 17 ranges because high bytes of some words/vectors match stock.)*
 
 ---
 
@@ -161,9 +161,10 @@ Hard-won gotchas encountered while developing and verifying this firmware:
 | Master `v1.1.1` `udiv` reset | Sending `outer_w=0` or `outer_h=0` in `IAMT` triggers a hardware divide-by-zero / reset inside stock Master `v1.1.1`. | Always send `outer_w=320, outer_h=173` (keeps `frame_idx == 0`). |
 | Tiny control packets dropped | Merging the 20-byte outer header and 12-byte `op=0x02`/`0x03` payload into the first `0xE1` packet broke commit reliability. | Always isolate the 20-byte outer header in the first `0xE1` packet (`offset=0, len=20`), then send `inner` starting at `offset=20`. |
 | Unchecked stock `lzo1x_decompress` | Stock `0x0803FE2C` performs zero bounds checks — malformed payloads can corrupt SRAM or HardFault. | Always run strict `lzo1x_validate()` (exact `0x11 0x00 0x00` EOF + bounds checks) first, and enforce `align4(12 + comp_len) + w*h*2 <= 114,688` for partial rects. |
-| Theme `5` reverting to `Default` | Stock `wxa_set_theme_palette` resets `theme_id > 4` back to `0`. | `0x0802AADC` is patched to `nop` (`00bf`) and `0x080317D6` is bumped to `5` so both menu selection and the hardware theme button preserve `Live`. |
+| Theme `5` reverting to `Default` | Stock `wxa_set_theme_palette` resets `theme_id > 4` back to `0`. | `0x0802A9EC` branches to `hook_set_theme_palette_trampoline` (applies monochrome greyscale `#101010`/`#E7E7E7`/`#383838`, keeps `theme_id = 5`, frees buffers on `1..4`) and `0x080317D6` is bumped to `5`. |
 | AT32F435 FAP lock | Disabling FAP over SWD triggers an automatic 1 MB internal flash mass-erase, destroying the unextracted 32 KB vendor bootloader. | **Never disable FAP via SWD.** Flash via `cfg.qwertykeys.com` / `UART 0x60` OTA only. |
 | `WDT_CMD = 0xAAAA` every superloop pass | Sluggish menu navigation, theme switching, and dropped rapid shortcuts on AT32F435 hardware (Unicorn doesn't model `APB1`→`LICK` sync stalls). | Rate-limit `WDT_CMD = WDT_CMD_RELOAD` by **elapsed time** (`>= 250 ms` / 4 Hz, with immediate feed on first pass) and `live_page_tick()` to `>= 100 ms` (10 Hz) — never a pass-count divider (breaks sparse redraw steps in Unicorn soak). |
+| Stock `eeconfig` forgets saved theme 2/3 of the time | In official stock `v1.1.1`, `0x0801665E` branches to `0x0801669C: movs r3, #0` when `pg2` (`0x080FF800`) is erased (`0xFFFFFFFF`), skipping the `memcpy` from valid `pg0` or `pg1` on boot. | Patched `0x0801669C` (`0023` → `1346`, `mov r3, r2`), where `r2` is `1` iff `pg0` or `pg1` is valid and `0` iff all 3 pages are erased. |
 | `USART3` RX ring overflow | Stock `USART3` RX ring has only 3 usable slots (`mod 4`). | In Unicorn tests, feed UART chunks through `emu.pump_uart()` rather than flooding the ring in one shot. |
 | Windows Unicorn 2.1.4 teardown noise | Prints a `faulthandler` `Windows fatal exception: access violation` trace during `mem_map`/`emu_start` or teardown. | Harmless on Windows Unicorn 2.1.4 as long as `pytest` passes with exit code `0`. |
 

@@ -57,7 +57,7 @@ REQUIRED_ELF_SYMS = [
     "hook_uart_5x_trampoline",
     "hook_themes_menu_finish",
     "hook_theme_create_obj",
-    "hook_menu_set_theme",
+    "hook_set_theme_palette_trampoline",
     "hook_app_create",
     "g_live_fw_version",
     "wxa_live_page_class",
@@ -68,6 +68,7 @@ REQUIRED_ELF_SYMS = [
 # Explicit stock patch whitelist (exact address, expected stock bytes, description)
 EXPECTED_STOCK_BYTES: dict[int, tuple[bytes, str]] = {
     0x0800800C: (bytes.fromhex("5f0b0408750b0408770b0408790b0408"), "fault vectors 3..6 -> fault_to_bootloader"),
+    0x0801669C: (bytes.fromhex("0023"), "fix stock eeconfig 3-page boot loader: movs r3,#0 -> mov r3,r2"),
     0x08016DE6: (bytes.fromhex("02f000fb"), "bl 0x080193EA -> bl hook_early_boot_wdt"),
     0x08047BA0: (bytes.fromhex("93d00308"), "superloop cb 0x0803D093 -> hook_superloop_tick"),
     0x08017934: (bytes.fromhex("a3f15002"), "sub.w r2,r3,#0x50 -> b.w hook_uart_5x_trampoline"),
@@ -76,9 +77,8 @@ EXPECTED_STOCK_BYTES: dict[int, tuple[bytes, str]] = {
     0x080312A4: (bytes.fromhex("04"), "Themes menu clamp movhs 4 -> 5"),
     0x080312F8: (bytes.fromhex("fff7f0fb"), "bl 0x08030ADC -> bl hook_themes_menu_finish"),
     0x08030C4C: (bytes.fromhex("e9f76efe"), "bl 0x0801A92C -> bl hook_theme_create_obj"),
-    0x08030922: (bytes.fromhex("faf763f8"), "bl 0x0802A9EC -> bl hook_menu_set_theme"),
+    0x0802A9EC: (bytes.fromhex("3c4b1870"), "wxa_set_theme_palette -> b.w hook_set_theme_palette_trampoline"),
     0x08030A94: (bytes.fromhex("fff792ff"), "bl 0x080309BC -> bl hook_app_create"),
-    0x0802AADC: (bytes.fromhex("1a70"), "keep current_theme_id (5) in wxa_set_theme_palette default branch"),
     0x080317D6: (bytes.fromhex("04"), "Hardware theme button max 4 -> 5"),
 }
 
@@ -239,7 +239,7 @@ def compile_custom_payload(tc: dict[str, Path], full_version: str) -> tuple[byte
         "-Wl,-u,hook_uart_5x_trampoline",
         "-Wl,-u,hook_themes_menu_finish",
         "-Wl,-u,hook_theme_create_obj",
-        "-Wl,-u,hook_menu_set_theme",
+        "-Wl,-u,hook_set_theme_palette_trampoline",
         "-Wl,-u,hook_app_create",
         "-Wl,-u,g_live_fw_version",
         f"-Wl,-Map={map_path}",
@@ -474,6 +474,7 @@ def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool =
     assert (f_fault & 1) == 1 and (f_tick & 1) == 1
 
     write_patch(0x0800800C, struct.pack("<IIII", f_fault, f_fault, f_fault, f_fault))
+    write_patch(0x0801669C, bytes.fromhex("1346"))  # mov r3, r2: load pg0/pg1 when pg2 is erased
     write_patch(0x08016DE6, encode_thumb_branch(0x08016DE6, syms["hook_early_boot_wdt"], link=True))
     write_patch(0x08047BA0, struct.pack("<I", f_tick))
     write_patch(0x08017934, encode_thumb_branch(0x08017934, syms["hook_uart_5x_trampoline"], link=False))
@@ -482,9 +483,8 @@ def build_live_firmware(*, stock_path: Path | str | None = None, verbose: bool =
     write_patch(0x080312A4, bytes([5]))
     write_patch(0x080312F8, encode_thumb_branch(0x080312F8, syms["hook_themes_menu_finish"], link=True))
     write_patch(0x08030C4C, encode_thumb_branch(0x08030C4C, syms["hook_theme_create_obj"], link=True))
-    write_patch(0x08030922, encode_thumb_branch(0x08030922, syms["hook_menu_set_theme"], link=True))
+    write_patch(0x0802A9EC, encode_thumb_branch(0x0802A9EC, syms["hook_set_theme_palette_trampoline"], link=False))
     write_patch(0x08030A94, encode_thumb_branch(0x08030A94, syms["hook_app_create"], link=True))
-    write_patch(0x0802AADC, bytes.fromhex("00bf"))  # nop: preserve current_theme_id == 5
     write_patch(0x080317D6, bytes([5]))  # hardware theme button cycles 1..5 -> 1
 
     allowed_ranges = [(addr, len(exp), desc) for addr, (exp, desc) in EXPECTED_STOCK_BYTES.items()]

@@ -140,6 +140,7 @@ class QK80PLCEmulator:
         self._saved_ctx: tuple[int, ...] | None = None
         self._booted = False
         self._stop_on_superloop = False
+        self._superloop_target_passes: int = 0
         self._auto_handshake = auto_handshake
         self.route_faults_to_vector = route_faults_to_vector
         self.fault_vector_hits = 0
@@ -147,6 +148,11 @@ class QK80PLCEmulator:
         # Track upload overlay state & trace logs
         self.upload_overlay_events: list[int] = []
         self.trace_logs: list[str] = []
+
+        # Hardware telemetry & fault injection
+        self.min_sp: int = 0x20080000
+        self.uart_rx_drops: int = 0
+        self.wdt_hang_injected: bool = False
 
         self._install_hooks()
         self._reset_cpu()
@@ -205,6 +211,8 @@ class QK80PLCEmulator:
         if 0x20000000 <= buf_ptr and buf_ptr + byte_len <= 0x20080000 and byte_len > 0:
             raw = bytes(uc.mem_read(buf_ptr, byte_len))
             self.periph.lcd.flush(raw)
+            if self.periph.hw_timing_realism:
+                self.periph.advance_ms(max(1, (byte_len * 18) // 110080))
         uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
     def _on_delay_ms(self, uc: Uc, addr: int, size: int, ud: object) -> None:
@@ -243,6 +251,21 @@ class QK80PLCEmulator:
 
     def _on_superloop(self, uc: Uc, addr: int, size: int, ud: object) -> None:
         self._booted = True
+        sp = uc.reg_read(UC_ARM_REG_SP)
+        if 0x20000000 <= sp < self.min_sp:
+            self.min_sp = sp
+        if self.wdt_hang_injected:
+            uc.emu_stop()
+            return
+        if self._superloop_target_passes > 0:
+            if not self._in_isr and self._rx_queue:
+                frame = self._rx_queue.popleft()
+                self._inject_usart3_frame(uc, frame)
+                return
+            self._superloop_target_passes -= 1
+            if self._superloop_target_passes == 0:
+                uc.emu_stop()
+            return
         if self._stop_on_superloop:
             self._stop_on_superloop = False
             uc.emu_stop()
@@ -254,6 +277,10 @@ class QK80PLCEmulator:
     def _inject_usart3_frame(self, uc: Uc, frame: bytes) -> None:
         if len(frame) > 0xA0:
             raise ValueError(f"UART frame too large ({len(frame)} > 160)")
+        ring_w = uc.mem_read(0x20002400, 1)[0]
+        ring_r = uc.mem_read(0x20002401, 1)[0]
+        if ((ring_w + 1) & 3) == ring_r:
+            self.uart_rx_drops += 1
         self._in_isr = True
         # Save volatile ARM context
         self._saved_ctx = (
@@ -348,6 +375,10 @@ class QK80PLCEmulator:
         self.periph.wdt_rld = 0xFFF
         self.periph.wdt_expired = False
         self.periph.wdt_deadline_ms = 0
+        self.periph.wdt_reload_count = 0
+        self.periph.wdt_reload_timestamps.clear()
+        self.periph._wdt_stall_us = 0
+        self.periph.wdt_stall_ms_total = 0
         self.periph.i2c2_addr = 0
         self.periph.i2c2_tx.clear()
         self.periph.i2c2_rx.clear()
@@ -373,9 +404,39 @@ class QK80PLCEmulator:
         self._saved_ctx = None
         self._booted = False
         self._stop_on_superloop = False
+        self._superloop_target_passes = 0
         self.fault_vector_hits = 0
         self.upload_overlay_events.clear()
+        self.min_sp = 0x20080000
+        self.uart_rx_drops = 0
+        self.wdt_hang_injected = False
         self._reset_cpu()
+
+    def cold_reset(self, *, preserve_eeconfig: bool = True, preserve_qspi: bool = True) -> None:
+        """Perform a cold power-on reset (clears ERTC BPR registers)."""
+        if not preserve_qspi:
+            self.periph.qspi.pages.clear()
+            self.periph.qspi.reset_counters()
+        self.warm_reset(preserve_bpr=False, preserve_eeconfig=preserve_eeconfig)
+
+    def get_heap_end(self) -> int:
+        return struct.unpack("<I", self.uc.mem_read(0x20000950, 4))[0]
+
+    def get_rx_ring_count(self) -> int:
+        ring_w = self.uc.mem_read(0x20002400, 1)[0]
+        ring_r = self.uc.mem_read(0x20002401, 1)[0]
+        return (ring_w - ring_r) & 3
+
+    def get_firmware_label(self) -> str:
+        import hashlib
+        import re
+
+        m = re.search(rb"QK80MK2_LIVE_FW=([^\x00]+)", self.fw_bytes)
+        if m:
+            return m.group(1).decode("ascii", errors="replace")
+        if hashlib.sha256(self.fw_bytes).hexdigest() == "bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603":
+            return "Stock v1.1.1"
+        return "Custom / Unversioned"
 
     def send_iamt(
         self,
@@ -409,6 +470,46 @@ class QK80PLCEmulator:
                 if any(cmd == 0x53 for cmd, _ in self.periph.uart_tx_frames[tx_before:]):
                     break
                 self._run_slice(200_000)
+
+    def send_iamt_c0(
+        self,
+        inner: bytes,
+        *,
+        outer_w: int = 320,
+        outer_h: int = 173,
+        hdr_u16: int = 0,
+        send_commit: bool = True,
+    ) -> None:
+        """Send an IAMT packet over Master v1.1.1's non-blocking 0x57 -> 0x58 -> 0x59 UART flow."""
+        from live.protocol import build_iamt_file, compute_c0_dims
+
+        data = build_iamt_file(inner, hdr_u16=hdr_u16, outer_w=outer_w, outer_h=outer_h)
+        frames, fps, rows, cols, padded_len = compute_c0_dims(len(data))
+        padded = data.ljust(padded_len, b"\x00")
+
+        p57 = struct.pack("<HBBB", frames & 0xFFFF, fps & 0xFF, rows & 0xFF, cols & 0xFF)
+        self.send_uart(0x57, p57)
+        self.pump_uart_fast(max_passes=12)
+
+        num_blocks = padded_len // 147
+        for b in range(num_blocks):
+            block = padded[b * 147 : (b + 1) * 147]
+            for off, sz in ((0, 64), (64, 64), (128, 19)):
+                part = block[off : off + sz].ljust(64, b"\x00")
+                p58 = struct.pack("<HB", b & 0xFFFF, off & 0xFF) + part
+                self.send_uart(0x58, p58)
+                self.pump_uart_fast(max_passes=10)
+
+        if send_commit:
+            tx_before = len(self.periph.uart_tx_frames)
+            self.send_uart(0x59, b"")
+            self.pump_uart_fast(max_passes=12)
+            for _ in range(20):
+                if self.periph.reset_requested:
+                    break
+                if any(cmd == 0x59 for cmd, _ in self.periph.uart_tx_frames[tx_before:]):
+                    break
+                self.step_superloop(1, max_insns=600_000)
 
     def boot(self, max_insns: int = 50_000_000) -> None:
         """Boot firmware until it reaches the main superloop."""
@@ -444,6 +545,28 @@ class QK80PLCEmulator:
                 break
             self._run_slice(insns_per_step)
             remaining -= chunk
+
+    def step_superloop(self, passes: int = 1, *, max_insns: int = 800_000) -> None:
+        """Execute ``passes`` full superloop iterations in a single Unicorn run."""
+        if passes <= 0 or self.periph.reset_requested or self.wdt_hang_injected:
+            return
+        at_top = (self.uc.reg_read(UC_ARM_REG_PC) & ~1) == ADDR_SUPERLOOP_TOP
+        self._superloop_target_passes = passes + (1 if at_top else 0)
+        try:
+            self._run_slice(max_insns)
+        finally:
+            self._superloop_target_passes = 0
+
+    def pump_uart_fast(self, *, max_passes: int = 12, max_insns_per_pass: int = 400_000) -> None:
+        """Drain queued UART frames using single-pass superloop stepping."""
+        for _ in range(max_passes):
+            if self.periph.reset_requested:
+                break
+            ring_w = self.uc.mem_read(0x20002400, 1)[0]
+            ring_r = self.uc.mem_read(0x20002401, 1)[0]
+            if not self._rx_queue and ring_w == ring_r:
+                break
+            self.step_superloop(1, max_insns=max_insns_per_pass)
 
     def pump_uart(self, *, insns_per_frame: int = 80_000) -> None:
         """Run until all queued Master->PLC UART frames have been processed by the ring."""

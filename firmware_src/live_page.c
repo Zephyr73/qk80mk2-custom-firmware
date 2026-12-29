@@ -59,6 +59,7 @@ static void *create_styled_label(void *parent, const char *text, const void *fon
 /* Release both dynamic SRAM buffers in LIFO order.
  * Called on theme switch, app launch, or hardware button exit from Live. */
 void live_buffers_release(void) {
+    live_proto_reset();
     g_live_stream_active = 0u;
     g_live_canvas_valid  = 0u;
     g_live_disconnected  = 0u;
@@ -110,14 +111,16 @@ static void wxa_live_page_ctor(const lv_obj_class_t *class_p, void *obj) {
     uint32_t now_sec = (uint32_t)stock_rtc_get_unix_time();
     char clock_buf[9];
     format_hhmmss(now_sec, clock_buf);
-    g_live_clock_lbl  = create_styled_label(obj, clock_buf, STOCK_FONT_47, lv_color_make(0xF4, 0xF6, 0xF8), -14);
+    /* Exact RGB565-neutral monochrome greyscale standby text */
+    g_live_clock_lbl  = create_styled_label(obj, clock_buf, STOCK_FONT_47, lv_color_make(0xEF, 0xEF, 0xEF), -14);
     g_live_last_clock_sec = now_sec;
 
     const char *status_text = g_live_disconnected ? "Stream disconnected" : g_live_custom_status;
-    g_live_status_lbl = create_styled_label(obj, status_text, STOCK_FONT_16, lv_color_make(0x6E, 0x76, 0x81), 58);
+    g_live_status_lbl = create_styled_label(obj, status_text, STOCK_FONT_16, lv_color_make(0x84, 0x84, 0x84), 58);
 
     /* Dynamically allocate 110 KB active canvas + 112 KB staging buffer ONLY while Live is active.
-     * Reuse existing buffers if preserved across Menu open/close. */
+     * Reuse existing buffers if preserved across Menu open/close. Enforce all-or-nothing allocation
+     * so a fragmented heap never holds an unusable 110 KB half-allocation. */
     if (!g_live_canvas) {
         g_live_canvas = (uint8_t *)stock_malloc(LIVE_CANVAS_BYTES);
         if (g_live_canvas) {
@@ -128,16 +131,28 @@ static void wxa_live_page_ctor(const lv_obj_class_t *class_p, void *obj) {
     if (!g_live_staging) {
         g_live_staging = (uint8_t *)stock_malloc(LIVE_STAGING_SIZE);
     }
+    if (!g_live_canvas || !g_live_staging) {
+        live_buffers_release();
+    }
 
-    if (g_live_canvas && g_live_canvas_valid) {
-        g_live_stream_active = 1u;
-        g_live_disconnected  = 0u;
-        g_live_last_pkt_ms   = stock_rtc_get_ms();
-        if (g_live_status_lbl) lv_obj_add_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
-        if (g_live_clock_lbl)  lv_obj_add_flag(g_live_clock_lbl, LV_OBJ_FLAG_HIDDEN);
+    uint32_t now_ms = stock_rtc_get_ms();
+    if (g_live_canvas && g_live_staging && g_live_canvas_valid) {
+        if ((uint32_t)(now_ms - g_live_last_pkt_ms) < g_live_timeout_ms) {
+            g_live_stream_active = 1u;
+            g_live_disconnected  = 0u;
+            if (g_live_status_lbl) lv_obj_add_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
+            if (g_live_clock_lbl)  lv_obj_add_flag(g_live_clock_lbl, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            g_live_stream_active = 0u;
+            g_live_canvas_valid  = 0u;
+            g_live_disconnected  = 1u;
+            if (g_live_status_lbl) {
+                lv_label_set_text(g_live_status_lbl, "Stream disconnected");
+            }
+        }
     } else {
         g_live_stream_active = 0u;
-        g_live_last_pkt_ms   = stock_rtc_get_ms();
+        g_live_last_pkt_ms   = now_ms;
     }
 }
 
@@ -269,13 +284,47 @@ void *hook_theme_create_obj(const lv_obj_class_t *cls, void *parent) {
     return lv_obj_class_create_obj(cls, parent);
 }
 
-/* Replaces `bl #0x0802A9EC` at 0x08030922 inside THEM menu selection handler.
- * Synchronously releases Live SRAM buffers before switching to a stock theme (1..4). */
-void hook_menu_set_theme(uint8_t theme_id) {
-    if (theme_id != LIVE_THEME_ID) {
-        live_buffers_release();
+/* Intercepts wxa_set_theme_palette(uint8_t theme_id) @ 0x0802A9EC across ALL 3 callers
+ * (boot eeconfig init @ 0x08031252, menu picker @ 0x08030922, hw button @ 0x080317FE).
+ * Returns 1 if Live monochrome greyscale palette was applied, 0 to run stock 1..4 branch. */
+int live_handle_theme_palette(uint8_t theme_id) {
+    if (theme_id == LIVE_THEME_ID) {
+        CURRENT_THEME_ID = LIVE_THEME_ID;
+        /* Exact RGB565-neutral monochrome greyscale (B == G == R):
+         *   BG  = #101010 (0x10)
+         *   FG  = #E7E7E7 (0xE7)
+         *   SEC = #383838 (0x38) */
+        THEME_PALETTE_BG[0]  = 0x10u;
+        THEME_PALETTE_BG[1]  = 0x10u;
+        THEME_PALETTE_BG[2]  = 0x10u;
+        THEME_PALETTE_FG[0]  = 0xE7u;
+        THEME_PALETTE_FG[1]  = 0xE7u;
+        THEME_PALETTE_FG[2]  = 0xE7u;
+        THEME_PALETTE_SEC[0] = 0x38u;
+        THEME_PALETTE_SEC[1] = 0x38u;
+        THEME_PALETTE_SEC[2] = 0x38u;
+        return 1;
     }
-    wxa_set_theme_palette(theme_id);
+    live_buffers_release();
+    CURRENT_THEME_ID = (int8_t)theme_id;
+    return 0;
+}
+
+/* Naked Thumb-2 trampoline replacing `ldr r3,[pc,#240]; strb r0,[r3,#0]` @ 0x0802A9EC. */
+void __attribute__((naked, section(".text.hook_set_theme_palette_trampoline")))
+hook_set_theme_palette_trampoline(void) {
+    __asm volatile(
+        "push   {r0, lr}\n"
+        "uxtb   r0, r0\n"
+        "bl     live_handle_theme_palette\n"
+        "cmp    r0, #0\n"
+        "pop    {r0, lr}\n"
+        "bne    1f\n"
+        "ldr    r3, =0x0802A9F1\n"
+        "bx     r3\n"
+        "1:\n"
+        "bx     lr\n"
+    );
 }
 
 /* Replaces `bl #0x080309BC` at 0x08030A94 inside wxa_app_launch.

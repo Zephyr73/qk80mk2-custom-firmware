@@ -22,6 +22,18 @@ Canonical wire-protocol specification implemented by the QK80 MK2 `"Live"` custo
 
 Master `nRF52840` (`v1.1.1`, **100% stock**) relays `IAMT` packets over internal 921,600-baud UART as type `0x80` (`0x50..0x54`). `hook_uart_5x_trampoline` in `firmware_src/live_proto.c` intercepts `type == 0x80` before it reaches QSPI flash storage.
 
+### Non-Blocking Channel (`0xC0` / `0xC1` → UART `0x57..0x59`, Recommended in `v1.1.1-live.1.2.0+`)
+
+On stock Master `v1.1.1`, legacy `0xE0`/`0xE1` sets RAM flag `0x2000D4A5 = 1`, which blocks `Fn+` shortcuts and `UART 0x2A` key delivery during frame transfers. The non-blocking matrix relay (`0xC0`/`0xC1`) **never sets `0x2000D4A5`**, keeping keyboard input and theme switching instant even during active streaming:
+
+- `0xC0`: `[0xC0, frames(u8), 0x80, 49, cols(u8), 0...]` — `frames in 1..127`, `cols in 1..255`, `padded_len = frames * cols * 147`.
+  - Master computes `smulbb(frames, rows) * u8(cols) * 3` (`49 * 3 = 147` B per block) and emits internal UART `0x57`.
+  - Stock PLC only uses `rows == 7 && cols == 7`, so `rows == 49 && fps == 0x80` never conflicts with the stock 7×7 dot matrix.
+  - Read the 64-byte `0xC0` response: abort if `resp[5] == 0xEE`, and record `flow = (resp[6] != 0)`. On stock Master `v1.1.1` USB CDC, `resp[6]` is **`0`** (uses USB Bulk OUT hardware NAK backpressure with **no** per-packet `0xC1` echo); virtual TCP/COM bridges may set `resp[6] = 1`. Only read/verify `0xC1` echoes when `flow` is true.
+- `0xC1`: `[0xC1, offset_be32(4), len(1), chunk[0..len-1], 0...]` (`len <= 58`) — streams the exact same `build_iamt_file()` byte stream (20-byte outer `IAMT` header + inner packet), zero-padded to `padded_len`.
+  - Master flushes 147-byte blocks via UART `0x58` (`u16 block_idx, u8 sub_off in {0, 64, 128}, u8 data[64]`, where `sub_off == 128` carries 19 valid bytes), yielding to `UART 0x2A` key delivery between blocks, and commits with UART `0x59`.
+- Reference helper: `compute_c0_dims()` in [`live/protocol.py`](../live/protocol.py) and `CDCTransport(..., channel="c0")` in [`live/transport.py`](../live/transport.py).
+
 ---
 
 ## 2. Outer 20-Byte `IAMT` Header (Little-Endian)

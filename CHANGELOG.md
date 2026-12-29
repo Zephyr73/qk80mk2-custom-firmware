@@ -30,6 +30,40 @@ Example: **`v1.1.1-live.1.1.0`**
 
 ---
 
+## [v1.1.1-live.1.2.0] - 2026-12-28
+
+**Source Base:** QK80 MK2 PLC `v1.1.1` (`2025-03-21`, raw `.bin` SHA-256 `bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603`) · **Custom Patch:** `live.1.2.0` · **Release UF2:** `qk80mk2_plc_v1.1.1-live.1.2.0.uf2`
+
+### Added
+- **Monochrome greyscale menu palette for `"Live"` (`theme_id = 5`):** replaced the two stock patches at `0x08030922` and `0x0802AADC` with a single `hook_set_theme_palette_trampoline` at `wxa_set_theme_palette` (`0x0802A9EC`), applying exact RGB565-neutral greyscale (`#101010` bg, `#E7E7E7` fg/accent, `#383838` card/secondary) across Boot, Menu, and the hardware theme button while releasing Live SRAM buffers on every transition back to stock themes `1..4`.
+- **Non-blocking `0xC0`/`0xC1` (`UART 0x57`/`0x58`/`0x59`) `IAMT` streaming channel (0 extra stock ROM bytes):** extends `hook_uart_5x_trampoline` (`0x08017934`) to intercept `0x57` when `rows == 49 && fps == 0x80`, letting hosts stream without triggering Master `v1.1.1`'s `0x2000D4A5` upload-lock flag so `Fn+` shortcuts and theme switching stay instant during streaming. Stock `7×7` dot matrix (`rows == 7 && cols == 7`) and legacy `0xE0`/`0xE1` (`0x50..0x54`) remain 100% intact.
+- **Partial-rect LVGL invalidation:** calls stock `lv_obj_invalidate_area()` (`0x0801BECC`) instead of full-screen `lv_obj_invalidate()` (`0x0801C014`) when updating dirty rectangles on an already-active stream.
+
+### Changed
+- Unified standby clock (`#EFEFEF`) and status text (`#848484`) to exact RGB565-neutral monochrome greyscale on `#000000`.
+- `live/protocol.py` and `live/transport.py`: added `compute_c0_dims()` and optional `CDCTransport(..., channel="c0")` support (default remains `"e0"` for backward compatibility).
+- `emu/virtual_master.py`, `emu/machine.py`, `emu/viewer.py`: added `send_iamt_c0()`, matched Master `v1.1.1`'s unsigned `cols` calculation on `0xC0`, and added a `"Demo via 0xC0/0xC1"` toggle.
+
+### Fixed
+- **Stock `v1.1.1` `eeconfig` 3-page boot persistence bug (`0x0801669C`):** when wear-leveling rotated to `pg0` (`0x080FE800`) or `pg1` (`0x080FF000`) and `pg2` (`0x080FF800`) was erased (`0xFFFFFFFF`), official stock branched to `0x0801669C: movs r3, #0`, skipping `memcpy(0x2000132C, active_page, 2048)` and forgetting the saved theme on reboot (2 out of every 3 saves). Patched `0x0801669C` (`0023` → `1346`, `mov r3, r2`) so `r3` reflects whether `pg0` or `pg1` was valid, restoring reliable persistence across all 3 pages while leaving factory-wiped boot identical to stock.
+- **Expired-stream resurrection:** `wxa_live_page_ctor()` now verifies `(uint32_t)(now_ms - g_live_last_pkt_ms) < g_live_timeout_ms` before resuming a preserved canvas after closing the Menu, rather than resetting the timeout timestamp unconditionally.
+- **All-or-nothing SRAM allocation:** releases any half-allocated buffer immediately if either `g_live_canvas` or `g_live_staging` fails to allocate on a fragmented heap.
+- **Mid-transfer state reset:** `live_buffers_release()` calls `live_proto_reset()`, which latches `g_rx_overflow = 1` / `g_c0_overflow = 1` (keeping `g_rx_active` / `g_c0_active` active until `0x53`/`0x54`/`0x59` or a new `0x50`/`0x57`) so stray in-flight packets after switching themes mid-stream are harmlessly drained and ACKed instead of falling through to stock's `NULL` `memcpy` crash (`PC=0x080084DC`).
+- **Unsigned M1 offset check:** tightened `lzo1x_validate()` to use unsigned `m_off > op` comparison instead of signed cast.
+
+### Technical Details
+- **Whitelisted stock diffs:** `44` changed bytes across `17` contiguous ranges (Master `nRF52840` stays 100% stock; includes the 2-byte stock `eeconfig` 3-page boot fix at `0x0801669C`).
+- **Custom extension (`live_ext`):** `4,932 B` @ `0x080B6800..0x080B7B43` · **Static `.bss`:** `156 B` @ `0x2007A000..0x2007A09C` · **`SIZEOF(.data)`:** `0 B`.
+- **Total image size:** `719,684 B` (`0xAFB44`) / limit `0xF6800` (`71.3%`).
+- **UF2 SHA-256:** `f0b94a6e487e64e5e35243149940c0a7ea8251d5f3d7562d332ee45395840451`.
+
+### Verification
+- `tools/build_uf2.py --release`: 0 unexpected stock diffs, UF2 round-trip verified, embedded tag `QK80MK2_LIVE_FW=v1.1.1-live.1.2.0` verified.
+- Full Gate 1–3 + VirtualMaster + monochrome/`0xC0`/edge-case suite (`pytest -v -s`).
+- Real-hardware `0xC0`/`0xC1` live stream on `COM4` (25 s @ ~5 FPS, 3 s keyframes): 125 frames pushed (125/125 LZO1X), 8 keyframes, 0 errors, avg latency 45.6 ms (max 281.0 ms); verified `resp[6]` flow control on stock Master `v1.1.1` (`flow = bool(resp[6])` in `live/transport.py`, `out[6] = 1` in `emu/virtual_master.py`).
+
+---
+
 ## [v1.1.1-live.1.1.1] - 2026-12-27
 
 **Source Base:** QK80 MK2 PLC `v1.1.1` (`2025-03-21`, raw `.bin` SHA-256 `bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603`) · **Custom Patch:** `live.1.1.1` · **Release UF2:** `qk80mk2_plc_v1.1.1-live.1.1.1.uf2`

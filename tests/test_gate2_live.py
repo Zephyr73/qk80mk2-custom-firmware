@@ -692,3 +692,286 @@ def test_gate2_version_metadata_embedded_and_synced(live_fw_bytes: bytes) -> Non
 
     tag = f"QK80MK2_LIVE_FW={full_ver}\0".encode("ascii")
     assert tag in live_fw_bytes, f"Embedded firmware version tag not found: {tag!r}"
+
+
+def _assert_image_monochrome(img: Image.Image, *, tol: int = 10, label: str = "") -> None:
+    rgb = img.convert("RGB")
+    raw = rgb.tobytes()
+    worst = 0
+    worst_px = (0, 0, 0)
+    for i in range(0, len(raw), 3):
+        r, g, b = raw[i], raw[i + 1], raw[i + 2]
+        spread = max(abs(r - g), abs(g - b), abs(r - b))
+        if spread > worst:
+            worst = spread
+            worst_px = (r, g, b)
+    assert worst <= tol, f"Non-monochrome pixel in {label}: {worst_px} (spread={worst} > {tol})"
+
+
+def test_gate2_live_monochrome_greyscale_menu_palette(live_fw_bytes: bytes) -> None:
+    """Live applies neutral monochrome greyscale palette across Boot, Menu, and SCR_HOME;
+    stock themes 1..4 retain their exact stock color palettes."""
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    emu = _boot_live(live_fw_bytes, route_faults=True)
+
+    # Stock Default (1) palette (BGR bytes)
+    assert bytes(emu.uc.mem_read(0x2001E014, 3)) == bytes([0xF5, 0xEB, 0xE8])
+    assert bytes(emu.uc.mem_read(0x2001E018, 3)) == bytes([0xBA, 0x73, 0x75])
+    assert bytes(emu.uc.mem_read(0x2001E01C, 3)) == bytes([0xEE, 0xD5, 0xD2])
+
+    # Cycle Code (2), Meow (3), Eva (4) and verify stock palettes remain intact
+    expected_stock_bg = {
+        2: bytes([0x2A, 0x24, 0x20]),
+        3: bytes([0xF3, 0xF0, 0xF9]),
+        4: bytes([0x13, 0x06, 0x0A]),
+    }
+    for tid in (2, 3, 4):
+        emu.press_key(*KEY_SCR_HOME)
+        emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+        assert emu.get_current_theme_id() == tid
+        assert bytes(emu.uc.mem_read(0x2001E014, 3)) == expected_stock_bg[tid]
+
+    # Switch to Live (5) via SCR_HOME -> must apply monochrome greyscale (#101010 / #E7E7E7 / #383838)
+    emu.press_key(*KEY_SCR_HOME)
+    emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    assert emu.get_current_theme_id() == 5
+    assert bytes(emu.uc.mem_read(0x2001E014, 3)) == bytes([0x10, 0x10, 0x10])
+    assert bytes(emu.uc.mem_read(0x2001E018, 3)) == bytes([0xE7, 0xE7, 0xE7])
+    assert bytes(emu.uc.mem_read(0x2001E01C, 3)) == bytes([0x38, 0x38, 0x38])
+
+    # Standby screen must also be monochrome greyscale
+    standby = emu.get_image()
+    emu.save_screenshot(SCRATCH / "gate2_live_mono_standby.png")
+    _assert_image_monochrome(standby, tol=10, label="Live standby")
+
+    # Open Menu -> verify monochrome greyscale rendered pixels & save screenshot
+    emu.open_menu()
+    emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    menu_img = emu.get_image()
+    emu.save_screenshot(SCRATCH / "gate2_live_mono_menu.png")
+    _assert_image_monochrome(menu_img, tol=10, label="Live main menu")
+
+    # Open Themes submenu -> verify monochrome greyscale rendered pixels & save screenshot
+    emu.open_menu()
+    emu.run_ms(400, step_ms=100, insns_per_step=300_000)
+    themes_img = emu.get_image()
+    emu.save_screenshot(SCRATCH / "gate2_live_mono_themes.png")
+    _assert_image_monochrome(themes_img, tol=10, label="Live Themes submenu")
+
+    # Close menu, re-select Live via Menu (persists to eeconfig), wait past 4s debounce,
+    # then warm reset -> boot caller (0x08031252) applies monochrome greyscale!
+    emu.menu_back(); emu.run_ms(300)
+    emu.menu_back(); emu.run_ms(300)
+    emu.press_key(*KEY_SCR_HOME); emu.run_ms(300)  # -> Default (1)
+    _select_live_theme(emu)  # -> Live (5) via Menu (persists across reboot, matching stock v1.1.1)
+    emu.run_ms(5000, step_ms=250, insns_per_step=150_000)
+    emu.warm_reset(preserve_bpr=True, preserve_eeconfig=True)
+    emu.boot()
+    emu.run_ms(1200, step_ms=100, insns_per_step=300_000)
+    assert emu.get_current_theme_id() == 5
+    assert bytes(emu.uc.mem_read(0x2001E014, 3)) == bytes([0x10, 0x10, 0x10])
+    assert bytes(emu.uc.mem_read(0x2001E018, 3)) == bytes([0xE7, 0xE7, 0xE7])
+    assert bytes(emu.uc.mem_read(0x2001E01C, 3)) == bytes([0x38, 0x38, 0x38])
+
+    # Switch back to Default via Menu (Themes starts on active Live idx 4 -> 4x Up -> Default idx 0)
+    emu.open_menu(); emu.run_ms(300)
+    emu.open_menu(); emu.run_ms(300)
+    for _ in range(4):
+        emu.menu_up(); emu.run_ms(180)
+    emu.open_menu(); emu.run_ms(500)
+    assert emu.get_current_theme_id() == 1
+    assert bytes(emu.uc.mem_read(0x2001E014, 3)) == bytes([0xF5, 0xEB, 0xE8])
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False
+
+
+def test_gate2_live_c0_c1_nonblocking_streaming_and_7x7_compat(live_fw_bytes: bytes) -> None:
+    """Non-blocking 0xC0/0xC1 (UART 0x57/0x58/0x59, rows=49, fps=0x80) supports all IAMT ops,
+    survives adversarial fuzzing, writes 0 bytes to QSPI, and leaves stock 7x7 matrix untouched."""
+    emu = _boot_live(live_fw_bytes, route_faults=True)
+    _select_live_theme(emu)
+    emu.periph.qspi.reset_counters()
+    emu.upload_overlay_events.clear()
+
+    # 1. op=0x00 full-screen raw dark navy
+    raw_bg = _rgb565_le(0x10, 0x20, 0x40) * (LCD_WIDTH * LCD_HEIGHT)
+    emu.send_iamt_c0(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 1, raw_bg))
+    emu.run_ms(120)
+
+    # 2. op=0x01 partial LZO1X cyan bar
+    cyan_rle = _lzo1x_encode_rle_match(_rgb565_le(0x00, 0xE5, 0xFF), 280 * 40)
+    emu.send_iamt_c0(
+        build_iamt_packet(20, 40, 280, 40, 0x01, 2, cyan_rle),
+        hdr_u16=len(cyan_rle),
+    )
+    emu.run_ms(120)
+
+    stream_img = emu.get_image()
+    bg_px = stream_img.getpixel((5, 5))
+    cyan_px = stream_img.getpixel((160, 60))
+    assert abs(bg_px[0] - 0x10) <= 12 and abs(bg_px[1] - 0x20) <= 12 and abs(bg_px[2] - 0x40) <= 12
+    assert cyan_px[0] < 20 and cyan_px[1] > 210 and cyan_px[2] > 240
+
+    # 3. op=0x03 heartbeat keeps stream alive
+    emu.run_ms(6000, step_ms=500, insns_per_step=120_000)
+    emu.send_iamt_c0(build_iamt_packet(0, 0, 0, 0, 0x03, 3))
+    emu.run_ms(6000, step_ms=500, insns_per_step=120_000)
+    assert _mean_abs_diff(emu.get_image(), stream_img) < 1.0
+
+    # 4. Fuzz 0x57/0x58/0x59: bad magic, bad CRC, oversize total_size, bad sub_off, truncated
+    # (a) bad magic in 0x58 block 0
+    bad_hdr = struct.pack("<4sHHIHHHH", b"NOPE", 20, 20, 32, 320, 173, 0, 0) + b"\x00" * 127
+    emu.send_uart(0x57, struct.pack("<HBBB", 1, 0x80, 49, 1))
+    emu.pump_uart_fast()
+    emu.send_uart(0x58, struct.pack("<HB", 0, 0) + bad_hdr[:64])
+    emu.pump_uart_fast()
+    emu.send_uart(0x59, b"")
+    emu.pump_uart_fast()
+
+    # (b) bad CRC inside valid outer IAMT header
+    emu.send_iamt_c0(build_iamt_packet(0, 0, 16, 16, 0x00, 4, b"\xFF" * 512, crc_override=0x1234))
+
+    # (c) oversize total in 0x57 (frames=10, cols=200 -> 294,000 B > staging)
+    emu.send_uart(0x57, struct.pack("<HBBB", 10, 0x80, 49, 200))
+    emu.pump_uart_fast()
+    emu.send_uart(0x58, struct.pack("<HB", 0, 0) + b"\x00" * 64)
+    emu.pump_uart_fast()
+    emu.send_uart(0x59, b"")
+    emu.pump_uart_fast()
+
+    # (d) invalid sub_off (e.g. 99)
+    emu.send_uart(0x57, struct.pack("<HBBB", 1, 0x80, 49, 1))
+    emu.pump_uart_fast()
+    emu.send_uart(0x58, struct.pack("<HB", 0, 99) + b"\x00" * 64)
+    emu.pump_uart_fast()
+    emu.send_uart(0x59, b"")
+    emu.pump_uart_fast()
+
+    # (e) truncated (missing 0x58 blocks before 0x59)
+    emu.send_uart(0x57, struct.pack("<HBBB", 1, 0x80, 49, 2))
+    emu.pump_uart_fast()
+    emu.send_uart(0x59, b"")
+    emu.pump_uart_fast()
+
+    emu.run_ms(120)
+    assert _mean_abs_diff(emu.get_image(), stream_img) == 0.0
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False
+
+    # 5. op=0x04 custom standby text + timeout, then op=0x02 disconnect
+    cfg_payload = struct.pack("<H", 3) + b"Non-blocking OK"
+    emu.send_iamt_c0(build_iamt_packet(0, 0, 0, 0, 0x04, 5, cfg_payload), hdr_u16=len(cfg_payload))
+    emu.send_iamt_c0(build_iamt_packet(0, 0, 0, 0, 0x02, 6))
+    emu.run_ms(250, step_ms=50, insns_per_step=300_000)
+    assert emu.get_image().getpixel((5, 5)) == (0, 0, 0)
+    assert emu.periph.qspi.erase_count == 0
+    assert emu.periph.qspi.program_count == 0
+    assert emu.upload_overlay_events == []
+
+    # 6. Stock 7x7 dot matrix (rows=7, cols=7, fps=10) still routes cleanly to stock handler
+    tx_before = len(emu.periph.uart_tx_frames)
+    emu.send_uart(0x57, struct.pack("<HBBB", 1, 10, 7, 7))
+    emu.pump_uart_fast()
+    emu.run_ms(100)
+    for off, sz in ((0, 64), (64, 64), (128, 19)):
+        emu.send_uart(0x58, struct.pack("<HB", 0, off) + b"\x20" * sz + b"\x00" * (64 - sz))
+        emu.pump_uart_fast()
+    emu.send_uart(0x59, b"")
+    emu.pump_uart_fast()
+    emu.run_ms(100)
+    acked = {cmd for cmd, _ in emu.periph.uart_tx_frames[tx_before:]}
+    assert 0x57 in acked
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False
+
+
+def test_gate2_edge_cases_lifecycle_and_partial_invalidate(live_fw_bytes: bytes) -> None:
+    """Hardening checks: expired menu canvas is not resurrected, abandoned 0x50/0x57 transfers
+    reset cleanly on theme switch, ABKT on Live is safe, and partial invalidation preserves borders."""
+    from tests.test_gate1_stock import _build_quadrant_abkt
+
+    emu = _boot_live(live_fw_bytes, route_faults=True)
+    emu.send_abkt(_build_quadrant_abkt())
+    emu.run_ms(600, step_ms=100, insns_per_step=400_000)
+
+    # Enter Live (5) via SCR_HOME
+    for _ in range(4):
+        emu.press_key(*KEY_SCR_HOME)
+        emu.run_ms(350, step_ms=100, insns_per_step=300_000)
+    assert emu.get_current_theme_id() == 5
+
+    # (a) Stream full teal frame -> open Menu -> expire (> 10 s) -> close Menu -> MUST show black standby
+    teal_raw = _rgb565_le(0x18, 0xA0, 0xC8) * (LCD_WIDTH * LCD_HEIGHT)
+    emu.send_iamt_c0(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 1, teal_raw))
+    emu.run_ms(150)
+    assert emu.get_image().getpixel((4, 4))[2] > 170
+    emu.open_menu()
+    emu.run_ms(300)
+    emu.run_ms(10_500, step_ms=500, insns_per_step=200_000)
+    emu.menu_back()
+    emu.run_ms(300)
+    assert emu.get_image().getpixel((4, 4)) == (0, 0, 0), "Expired stream was resurrected after Menu close!"
+
+    # (b) Mid-transfer 0x50 abandoned by switching away via SCR_HOME + stray 0x52/0x53
+    emu.send_uart(0x50, struct.pack("<BHHHH", 0x80, 0, 0, 320, 173))
+    emu.pump_uart_fast()
+    emu.send_uart(0x52, struct.pack("<HH", 0, 0) + b"\x00" * 64)
+    emu.pump_uart_fast()
+    emu.press_key(*KEY_SCR_HOME)  # -> Default+ABKT (frees staging & resets proto)
+    emu.run_ms(500)
+    assert emu.get_current_theme_id() == 1
+    emu.send_uart(0x52, struct.pack("<HH", 0, 1) + b"\x00" * 64)
+    emu.pump_uart_fast()
+    emu.send_uart(0x53, b"")
+    emu.pump_uart_fast()
+    emu.run_ms(150)
+    assert emu.fault_vector_hits == 0 and emu.periph.reset_requested is False
+    assert emu.get_image().getpixel((120, 40))[0] > 200  # ABKT TL red intact
+
+    # Back to Live -> abandoned 0x57/0x58 -> switch away -> stray 0x58/0x59
+    for _ in range(4):
+        emu.press_key(*KEY_SCR_HOME)
+        emu.run_ms(350)
+    assert emu.get_current_theme_id() == 5
+    emu.send_uart(0x57, struct.pack("<HBBB", 1, 0x80, 49, 4))
+    emu.pump_uart_fast()
+    emu.send_uart(0x58, struct.pack("<HB", 0, 0) + b"\x00" * 64)
+    emu.pump_uart_fast()
+    emu.press_key(*KEY_SCR_HOME)
+    emu.run_ms(500)
+    assert emu.get_current_theme_id() == 1
+    emu.send_uart(0x58, struct.pack("<HB", 0, 64) + b"\x00" * 64)
+    emu.pump_uart_fast()
+    emu.send_uart(0x59, b"")
+    emu.pump_uart_fast()
+    emu.run_ms(150)
+    assert emu.fault_vector_hits == 0 and emu.periph.reset_requested is False
+
+    # (c) Stock ABKT uploaded while actively on Live -> no fault / safe heap
+    for _ in range(4):
+        emu.press_key(*KEY_SCR_HOME)
+        emu.run_ms(350)
+    assert emu.get_current_theme_id() == 5
+    emu.send_abkt(_build_quadrant_abkt())
+    emu.run_ms(300)
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False
+    assert _heap_end(emu) < 0x20070000
+
+    # (d) Partial-rect invalidation updates only dirty region cleanly with flat heap
+    navy = _rgb565_le(0x10, 0x20, 0x40) * (LCD_WIDTH * LCD_HEIGHT)
+    emu.send_iamt_c0(build_iamt_packet(0, 0, LCD_WIDTH, LCD_HEIGHT, 0x00, 10, navy))
+    emu.run_ms(150)
+    heap_before = _heap_end(emu)
+
+    red_patch = _rgb565_le(0xF0, 0x20, 0x20) * (40 * 20)
+    emu.send_iamt_c0(build_iamt_packet(140, 76, 40, 20, 0x00, 11, red_patch))
+    emu.run_ms(150)
+    out = emu.get_image()
+    center = out.getpixel((160, 86))
+    corner = out.getpixel((5, 5))
+    assert center[0] > 210 and center[1] < 50
+    assert abs(corner[0] - 0x10) <= 12 and abs(corner[1] - 0x20) <= 12 and abs(corner[2] - 0x40) <= 12
+    assert _heap_end(emu) == heap_before
+    assert emu.fault_vector_hits == 0
+    assert emu.periph.reset_requested is False

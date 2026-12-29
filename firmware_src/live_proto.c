@@ -8,6 +8,31 @@ static uint16_t g_rx_hdr_u16;
 static uint16_t g_rx_outer_w;
 static uint16_t g_rx_outer_h;
 
+/* Non-blocking 0xC0/0xC1 (UART 0x57/0x58/0x59) channel state */
+static uint8_t  g_c0_active;
+static uint8_t  g_c0_overflow;
+static uint8_t  g_c0_hdr_ok;
+static uint32_t g_c0_total;
+static uint32_t g_c0_payload_end;
+static uint8_t  g_c0_hdr[20];
+
+void live_proto_reset(void) {
+    /* If a transfer was in progress when Live buffers were released (e.g. user pressed
+     * the hardware theme button mid-stream), KEEP g_rx_active / g_c0_active latched
+     * with overflow=1 so stray in-flight 0x51..0x54 / 0x58..0x59 packets from Master
+     * are harmlessly drained and ACKed instead of falling through to stock's NULL memcpy. */
+    if (g_rx_active) {
+        g_rx_overflow = 1u;
+    }
+    if (g_c0_active) {
+        g_c0_overflow = 1u;
+    }
+    g_rx_bytes       = 0u;
+    g_c0_hdr_ok      = 0u;
+    g_c0_total       = 0u;
+    g_c0_payload_end = 0u;
+}
+
 /* CRC-16/CCITT-FALSE lookup table: poly 0x1021, init 0xFFFF, MSB-first */
 static const uint16_t k_crc16_table[256] = {
     0x0000u, 0x1021u, 0x2042u, 0x3063u, 0x4084u, 0x50A5u, 0x60C6u, 0x70E7u,
@@ -55,6 +80,13 @@ static uint16_t read_le16(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
+static uint32_t read_le32(const uint8_t *p) {
+    return (uint32_t)p[0]
+        | ((uint32_t)p[1] << 8)
+        | ((uint32_t)p[2] << 16)
+        | ((uint32_t)p[3] << 24);
+}
+
 /* Strict bounds-checked LZO1X stream validator.
  * Verifies every source read, every output write, every back-reference offset,
  * exact decompressed byte count == expected_out, and proper LZO1X EOF (0x11 0x00 0x00).
@@ -69,7 +101,6 @@ static int lzo1x_validate(const uint8_t *src, uint32_t src_len, uint32_t expecte
     const uint8_t *ip_end = src + src_len;
     uint32_t op = 0u;
     uint32_t t;
-    uint32_t m_pos;
 
     /* Helper macros enforce exact bounds on every step */
     #define NEED_IN(n)  do { if ((uint32_t)(ip_end - ip) < (uint32_t)(n)) return 0; } while (0)
@@ -116,10 +147,8 @@ static int lzo1x_validate(const uint8_t *src, uint32_t src_len, uint32_t expecte
         }
         /* M1 match (1..15) */
         NEED_IN(1);
-        m_pos = op - (1u + 0x0800u);
-        m_pos -= (t >> 2);
-        m_pos -= ((uint32_t)*ip++) << 2;
-        if ((int32_t)m_pos < 0 || m_pos >= op) {
+        uint32_t m_off = (1u + 0x0800u) + (t >> 2) + ((uint32_t)*ip++ << 2);
+        if (m_off > op) {
             return 0;
         }
         NEED_OUT(3);
@@ -235,15 +264,25 @@ static void blit_rect_to_canvas(uint16_t x, uint16_t y, uint16_t w, uint16_t h, 
     }
 }
 
-static void mark_stream_active(void) {
+static void mark_stream_active(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+    uint8_t was_active = g_live_stream_active;
     g_live_canvas_valid = 1u;
     g_live_disconnected = 0u;
     g_live_last_pkt_ms = stock_rtc_get_ms();
     if (g_live_page_obj) {
         g_live_stream_active = 1u;
-        if (g_live_status_lbl) lv_obj_add_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
-        if (g_live_clock_lbl)  lv_obj_add_flag(g_live_clock_lbl, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_invalidate(g_live_page_obj);
+        if (was_active && w > 0u && h > 0u) {
+            lv_area_t area;
+            area.x1 = (int32_t)x;
+            area.y1 = (int32_t)y;
+            area.x2 = (int32_t)(x + w - 1u);
+            area.y2 = (int32_t)(y + h - 1u);
+            lv_obj_invalidate_area(g_live_page_obj, &area);
+        } else {
+            if (g_live_status_lbl) lv_obj_add_flag(g_live_status_lbl, LV_OBJ_FLAG_HIDDEN);
+            if (g_live_clock_lbl)  lv_obj_add_flag(g_live_clock_lbl, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_invalidate(g_live_page_obj);
+        }
     }
 }
 
@@ -263,11 +302,11 @@ static void enter_standby(uint8_t disconnected) {
     if (g_live_page_obj)   lv_obj_invalidate(g_live_page_obj);
 }
 
-static void iamt_commit(void) {
-    if (!g_rx_active || g_rx_overflow || !g_live_staging || !g_live_canvas) {
+static void iamt_commit_staging(uint32_t total_bytes) {
+    if (!g_live_staging || !g_live_canvas) {
         return;
     }
-    if (g_rx_bytes < LIVE_HDR_BYTES) {
+    if (total_bytes < LIVE_HDR_BYTES) {
         return;
     }
 
@@ -287,7 +326,7 @@ static void iamt_commit(void) {
             return;
         }
         uint32_t pay_len = (uint32_t)w * (uint32_t)h * 2u;
-        if (g_rx_bytes < LIVE_HDR_BYTES + pay_len) {
+        if (total_bytes < LIVE_HDR_BYTES + pay_len) {
             return;
         }
         uint16_t crc = crc16_update(0xFFFFu, hdr, 10u);
@@ -296,7 +335,7 @@ static void iamt_commit(void) {
             return;
         }
         blit_rect_to_canvas(x, y, w, h, payload);
-        mark_stream_active();
+        mark_stream_active(x, y, w, h);
     } else if (op == 0x01u) {
         /* LZO1X-compressed RGB565 dirty rectangle blit */
         if (w == 0u || h == 0u || (uint32_t)x + w > LCD_WIDTH || (uint32_t)y + h > LCD_HEIGHT) {
@@ -307,7 +346,7 @@ static void iamt_commit(void) {
         if (comp_len == 0u || comp_len > (LIVE_STAGING_SIZE - LIVE_HDR_BYTES)) {
             return;
         }
-        if (g_rx_bytes < LIVE_HDR_BYTES + comp_len) {
+        if (total_bytes < LIVE_HDR_BYTES + comp_len) {
             return;
         }
         uint16_t crc = crc16_update(0xFFFFu, hdr, 10u);
@@ -340,7 +379,7 @@ static void iamt_commit(void) {
             }
             blit_rect_to_canvas(x, y, w, h, tmp);
         }
-        mark_stream_active();
+        mark_stream_active(x, y, w, h);
     } else if (op == 0x02u) {
         /* Explicit disconnect -> standby screen */
         uint16_t crc = crc16_update(0xFFFFu, hdr, 10u);
@@ -360,7 +399,7 @@ static void iamt_commit(void) {
     } else if (op == 0x04u) {
         /* Set custom standby text / idle timeout */
         uint32_t pay_len = g_rx_hdr_u16;
-        if (pay_len < 2u || pay_len > 64u || g_rx_bytes < LIVE_HDR_BYTES + pay_len) {
+        if (pay_len < 2u || pay_len > 64u || total_bytes < LIVE_HDR_BYTES + pay_len) {
             return;
         }
         uint16_t crc = crc16_update(0xFFFFu, hdr, 10u);
@@ -391,12 +430,15 @@ static void iamt_commit(void) {
     /* op 0x05..0xFF reserved: drop safely */
 }
 
-/* Intercepts UART 0x50..0x54 frames when type == 0x80 (IAMT).
- * Returns 1 if handled (skip stock QSPI/Loading... path), 0 to fall through to stock. */
+/* Intercepts:
+ *   - UART 0x50..0x54 when type == 0x80 (legacy IAMT over 0xE0/0xE1)
+ *   - UART 0x57..0x59 when rows == 49 && fps == 0x80 (non-blocking IAMT over 0xC0/0xC1)
+ * Returns 1 if handled (skip stock QSPI/Loading.../7x7 matrix path), 0 for stock fallback. */
 int live_uart_intercept(const uint8_t *pkt) {
     uint8_t cmd = pkt[1];
 
     if (cmd == 0x50u) {
+        g_c0_active = 0u;
         if (pkt[3] != 0x80u) {
             g_rx_active = 0u;
             return 0; /* Stock ABKT/ANIM/ANPS/etc. */
@@ -410,6 +452,116 @@ int live_uart_intercept(const uint8_t *pkt) {
         (void)g_rx_outer_w;
         (void)g_rx_outer_h;
         stock_uart_send_ack(0x50u, 0u);
+        return 1;
+    }
+
+    if (cmd == 0x57u) {
+        uint8_t pkt_len = pkt[2];
+        if (pkt_len < 5u) {
+            g_c0_active = 0u;
+            return 0;
+        }
+        uint16_t frames = read_le16(pkt + 3);
+        uint8_t  fps    = pkt[5];
+        uint8_t  rows   = pkt[6];
+        uint8_t  cols   = pkt[7];
+        if (rows != 49u || fps != 0x80u || frames == 0u || cols == 0u) {
+            g_c0_active = 0u;
+            return 0; /* Stock 7x7 LED matrix path untouched */
+        }
+        uint32_t total = (uint32_t)frames * (uint32_t)cols * 147u;
+        g_rx_active      = 0u;
+        g_c0_active      = 1u;
+        g_c0_overflow    = 0u;
+        g_c0_hdr_ok      = 0u;
+        g_c0_total       = total;
+        g_c0_payload_end = 0u;
+        g_rx_bytes       = 0u;
+        if (total < (20u + LIVE_HDR_BYTES) || total > (20u + LIVE_STAGING_SIZE + 1024u)) {
+            g_c0_overflow = 1u;
+        }
+        stock_uart_send_ack(0x57u, 0u);
+        return 1;
+    }
+
+    if (cmd == 0x58u) {
+        if (!g_c0_active) {
+            return 0; /* Stock 7x7 LED matrix path */
+        }
+        uint8_t pkt_len = pkt[2];
+        uint16_t block_idx = read_le16(pkt + 3);
+        uint8_t  sub_off   = pkt[5];
+        if (pkt_len < 3u || (sub_off != 0u && sub_off != 64u && sub_off != 128u)) {
+            g_c0_overflow = 1u;
+            stock_uart_send_ack(0x58u, 0u);
+            return 1;
+        }
+        uint32_t stream_off = (uint32_t)block_idx * 147u + (uint32_t)sub_off;
+        uint32_t valid_len  = (sub_off == 128u) ? 19u : 64u;
+        uint32_t pkt_avail  = (uint32_t)(pkt_len - 3u);
+        if (valid_len > pkt_avail) valid_len = pkt_avail;
+        if (stream_off < g_c0_total) {
+            uint32_t rem = g_c0_total - stream_off;
+            if (valid_len > rem) valid_len = rem;
+        } else {
+            valid_len = 0u;
+        }
+
+        if (!g_c0_overflow && valid_len > 0u) {
+            const uint8_t *data_ptr = pkt + 6;
+            if (stream_off == 0u) {
+                if (valid_len < 20u) {
+                    g_c0_overflow = 1u;
+                } else {
+                    stock_memcpy(g_c0_hdr, data_ptr, 20u);
+                    uint32_t tsz = read_le32(g_c0_hdr + 8);
+                    if (g_c0_hdr[0] == 'I' && g_c0_hdr[1] == 'A'
+                        && g_c0_hdr[2] == 'M' && g_c0_hdr[3] == 'T'
+                        && read_le16(g_c0_hdr + 4) == 20u
+                        && read_le16(g_c0_hdr + 6) == 20u
+                        && tsz >= (20u + LIVE_HDR_BYTES)
+                        && tsz <= (20u + LIVE_STAGING_SIZE)
+                        && tsz <= g_c0_total) {
+                        g_c0_hdr_ok      = 1u;
+                        g_c0_payload_end = tsz;
+                        g_rx_hdr_u16     = read_le16(g_c0_hdr + 16);
+                    } else {
+                        g_c0_overflow = 1u;
+                    }
+                    stream_off += 20u;
+                    valid_len  -= 20u;
+                    data_ptr   += 20u;
+                }
+            }
+            if (!g_c0_overflow && g_c0_hdr_ok && g_live_staging
+                && valid_len > 0u && stream_off >= 20u && stream_off < g_c0_payload_end) {
+                uint32_t copy_len = valid_len;
+                uint32_t pay_rem  = g_c0_payload_end - stream_off;
+                if (copy_len > pay_rem) copy_len = pay_rem;
+                uint32_t st_off = stream_off - 20u;
+                if (st_off + copy_len <= LIVE_STAGING_SIZE) {
+                    stock_memcpy(g_live_staging + st_off, data_ptr, copy_len);
+                    if (st_off + copy_len > g_rx_bytes) {
+                        g_rx_bytes = st_off + copy_len;
+                    }
+                } else {
+                    g_c0_overflow = 1u;
+                }
+            }
+        }
+        stock_uart_send_ack(0x58u, 0u);
+        return 1;
+    }
+
+    if (cmd == 0x59u) {
+        if (!g_c0_active) {
+            return 0; /* Stock 7x7 LED matrix path */
+        }
+        if (!g_c0_overflow && g_c0_hdr_ok && g_rx_bytes >= (g_c0_payload_end - 20u)) {
+            iamt_commit_staging(g_c0_payload_end - 20u);
+        }
+        g_c0_active = 0u;
+        stock_uart_send_ack(0x59u, 0u);
         return 1;
     }
 
@@ -440,7 +592,9 @@ int live_uart_intercept(const uint8_t *pkt) {
     }
 
     if (cmd == 0x53u) {
-        iamt_commit();
+        if (!g_rx_overflow) {
+            iamt_commit_staging(g_rx_bytes);
+        }
         g_rx_active = 0u;
         stock_uart_send_ack(0x53u, 0u);
         return 1;
@@ -462,7 +616,7 @@ void __attribute__((naked, section(".text.hook_uart_5x_trampoline")))
 hook_uart_5x_trampoline(void) {
     __asm volatile(
         "sub.w  r2, r3, #0x50\n"
-        "cmp    r2, #4\n"
+        "cmp    r2, #9\n"
         "bhi    2f\n"
         /* Preserve caller-needed registers across C call */
         "push   {r3, r4, r5, lr}\n"
@@ -471,15 +625,17 @@ hook_uart_5x_trampoline(void) {
         "cmp    r0, #0\n"
         "pop    {r3, r4, r5, lr}\n"
         "bne    1f\n"
-        /* Unhandled (stock): restore r2 = r3 - 0x50 and jump to stock tbh @ 0x0801793E */
+        /* Unhandled (stock): restore r2 = r3 - 0x50; route 0x50..0x54 vs 0x55..0x59 */
         "sub.w  r2, r3, #0x50\n"
+        "cmp    r2, #4\n"
+        "bhi    2f\n"
         "ldr    r0, =0x0801793F\n"
         "bx     r0\n"
         /* Handled (IAMT): jump to stock handler exit @ 0x08017BD2 */
         "1:\n"
         "ldr    r0, =0x08017BD3\n"
         "bx     r0\n"
-        /* Not 0x50..0x54: jump to stock fallback @ 0x08017B1C */
+        /* Not 0x50..0x54 (or unhandled 0x55..0x59): jump to stock fallback @ 0x08017B1C */
         "2:\n"
         "ldr    r0, =0x08017B1D\n"
         "bx     r0\n"

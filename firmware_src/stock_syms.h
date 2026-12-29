@@ -32,7 +32,10 @@
 
 /* Verified stock SRAM globals */
 #define KEY_MATRIX_12B          ((volatile const uint16_t *)0x20001218u)
+#define THEME_PALETTE_BG        ((volatile uint8_t *)0x2001E014u)
 #define CURRENT_THEME_ID        (*(volatile int8_t *)0x2001E017u)
+#define THEME_PALETTE_FG        ((volatile uint8_t *)0x2001E018u)
+#define THEME_PALETTE_SEC       ((volatile uint8_t *)0x2001E01Cu)
 #define LIVE_THEME_ID           5
 
 /* LVGL constants (verified from v1.1.1 disassembly) */
@@ -103,6 +106,7 @@ typedef struct {
 #define lv_obj_class_create_obj THUMB_FN(void *(*)(const lv_obj_class_t *, void *), 0x0801A92Cu)
 #define lv_obj_class_init_obj   THUMB_FN(void (*)(void *), 0x0801F9F0u)
 #define lv_obj_event_base       THUMB_FN(uint8_t (*)(const lv_obj_class_t *, void *), 0x0801AA2Au)
+#define lv_obj_invalidate_area  THUMB_FN(void (*)(void *, const lv_area_t *), 0x0801BECCu)
 #define lv_obj_invalidate       THUMB_FN(void (*)(void *), 0x0801C014u)
 #define lv_obj_add_flag         THUMB_FN(void (*)(void *, uint32_t), 0x0801D164u)
 #define lv_obj_clear_flag       THUMB_FN(void (*)(void *, uint32_t), 0x0801D1F4u)
@@ -119,15 +123,16 @@ typedef struct {
 #define wxa_obj_set_fullscreen  THUMB_FN(void (*)(void *), 0x08030214u)
 #define wxa_prepare_img_draw_dsc THUMB_FN(int (*)(void *, const wxa_img_dsc_t *), 0x08030F54u)
 #define wxa_menu_add_item       THUMB_FN(uint8_t *(*)(void *, uint32_t), 0x08030ADCu)
-#define wxa_set_theme_palette   THUMB_FN(void (*)(uint8_t), 0x0802A9ECu)
 #define stock_wxa_app_create    THUMB_FN(int (*)(void *, uint32_t, void **, uint32_t), 0x080309BCu)
 
 /* Cross-module interfaces inside firmware_src */
 void fault_to_bootloader(void) __attribute__((naked, noreturn, section(".text.fault_to_bootloader")));
 void live_state_init(void);
+void live_proto_reset(void);
 void live_buffers_release(void);
 void live_page_tick(uint32_t now_ms);
 int  live_uart_intercept(const uint8_t *pkt);
+int  live_handle_theme_palette(uint8_t theme_id);
 
 extern const lv_obj_class_t wxa_live_page_class;
 

@@ -264,6 +264,11 @@ class Peripherals:
         self.wdt_rld = 0xFFF
         self.wdt_deadline_ms = 0
         self.wdt_expired = False
+        self.wdt_reload_count: int = 0
+        self.wdt_reload_timestamps: deque[int] = deque(maxlen=512)
+        self.hw_timing_realism: bool = False
+        self._wdt_stall_us: int = 0
+        self.wdt_stall_ms_total: int = 0
 
         # Reset tracking
         self.reset_requested = False
@@ -470,6 +475,15 @@ class Peripherals:
                 self.wdt_unlocked = True
             elif cmd == 0xAAAA:
                 if self.wdt_enabled:
+                    self.wdt_reload_count += 1
+                    self.wdt_reload_timestamps.append(self.virtual_ms)
+                    if self.hw_timing_realism:
+                        self._wdt_stall_us += 125
+                        stall_ms = self._wdt_stall_us // 1000
+                        if stall_ms > 0:
+                            self._wdt_stall_us %= 1000
+                            self.wdt_stall_ms_total += stall_ms
+                            self.advance_ms(stall_ms)
                     self._reload_wdt()
             elif cmd == 0xCCCC:
                 self.wdt_enabled = True
@@ -478,6 +492,10 @@ class Peripherals:
             self.wdt_div = val & 0x7
         elif off == 0x08 and self.wdt_unlocked:
             self.wdt_rld = val & 0xFFF
+
+    def wdt_reloads_per_sec(self) -> float:
+        cutoff = self.virtual_ms - 1000
+        return float(sum(1 for ts in self.wdt_reload_timestamps if ts >= cutoff))
 
     def wdt_timeout_ms(self) -> int:
         # AT32F435 LICK nominal 40 kHz; divider = 4 * (1 << div)

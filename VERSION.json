@@ -6,8 +6,8 @@
     "bin_size": 714752,
     "bin_sha256": "bd0ab7aeedc7f74854a36e0fa722d2bcaef15400787c9b9e3664b11d8f97a603"
   },
-  "patch_version": "1.1.1",
-  "full_version": "v1.1.1-live.1.1.1",
+  "patch_version": "1.2.0",
+  "full_version": "v1.1.1-live.1.2.0",
   "protocol_version": 1,
-  "release_uf2": "qk80mk2_plc_v1.1.1-live.1.1.1.uf2"
+  "release_uf2": "qk80mk2_plc_v1.1.1-live.1.2.0.uf2"
 }

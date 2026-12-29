@@ -21,6 +21,7 @@ SECTIONS
     {
         KEEP(*(.text.fault_to_bootloader))
         KEEP(*(.text.hook_uart_5x_trampoline))
+        KEEP(*(.text.hook_set_theme_palette_trampoline))
         *(.text*)
         *(.rodata*)
         KEEP(*(.rodata.fw_version))

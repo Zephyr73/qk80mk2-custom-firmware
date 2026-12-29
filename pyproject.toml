@@ -1,6 +1,6 @@
 [project]
 name = "qk80mk2-custom-firmware"
-version = "1.1.1+plc1.1.1"
+version = "1.2.0+plc1.1.1"
 description = "QK80 MK2 AT32F435 custom PLC firmware ('Live' display theme), Unicorn emulator, and IAMT protocol reference"
 readme = "README.md"
 license = {text = "MIT"}
